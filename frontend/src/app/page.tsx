@@ -361,7 +361,8 @@ export default function HomePage() {
     }
     return ids;
   }, [embeddingSelection, projection]);
-  embeddingFocusIdsRef.current = embeddingImageIds;
+  const galleryEmbeddingIds = embeddingImageIds;
+  embeddingFocusIdsRef.current = galleryEmbeddingIds;
   const embeddingClassFilters = useMemo<ViewFilter[]>(() => {
     if (classFilter.length === 1) {
       return [{ field: "class", operator: "eq", value: classFilter[0] }];
@@ -757,25 +758,15 @@ export default function HomePage() {
       return;
     }
     let cancelled = false;
-    void refreshEmbeddingRuns(datasetId)
-      .then((done) => {
-        if (cancelled || !done || done.length === 0) {
-          return;
-        }
-        if (activeEmbeddingRunIdRef.current || followLatestEmbeddingRef.current) {
-          return;
-        }
-        void showEmbeddingRun(done[0].id, { quiet: true });
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setMessage(String(error));
-        }
-      });
+    void refreshEmbeddingRuns(datasetId).catch((error) => {
+      if (!cancelled) {
+        setMessage(String(error));
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [datasetId, refreshEmbeddingRuns, showEmbeddingRun]);
+  }, [datasetId, refreshEmbeddingRuns]);
 
   useEffect(() => {
     if (!embeddingTaskId || !isEmbeddingsRunning) {
@@ -851,7 +842,7 @@ export default function HomePage() {
   }, [datasetId, embeddingTaskId, isEmbeddingsRunning, refreshEmbeddingRuns]);
 
   useEffect(() => {
-    const focusIds = embeddingImageIds;
+    const focusIds = galleryEmbeddingIds;
     const requestId = ++embeddingGalleryRequestRef.current;
     embeddingGalleryPageRef.current = 1;
     if (!datasetId || !focusIds) {
@@ -892,7 +883,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [datasetId, embeddingClassFilters, embeddingImageIds, predictionFilter]);
+  }, [datasetId, embeddingClassFilters, galleryEmbeddingIds, predictionFilter]);
 
   async function loadPredictionFile() {
     if (!datasetId || !predictionPath.trim()) {
@@ -1137,6 +1128,17 @@ export default function HomePage() {
     setEmbeddingSelection([]);
   }, []);
 
+  const closeEmbeddingView = useCallback(() => {
+    embeddingRequestRef.current += 1;
+    followLatestEmbeddingRef.current = false;
+    activeEmbeddingRunIdRef.current = null;
+    setActiveEmbeddingRunId(null);
+    setEmbeddingLoadingRunId(null);
+    setProjection([]);
+    setEmbeddingSelection([]);
+    setMessage("Closed the embedding. The image field shows the dataset view.");
+  }, []);
+
   const toggleDirectoryFilter = useCallback((directoryName: string) => {
     setDirectoryFilter((current) =>
       current.includes(directoryName)
@@ -1220,20 +1222,14 @@ export default function HomePage() {
   }, [savedViews]);
 
   const activeEmbeddingRun = embeddingRuns.find((run) => run.id === activeEmbeddingRunId) ?? null;
-  const actionsSummary =
+  const embeddingsSummary =
     embeddingRuns.length > 0
       ? `${embeddingRuns.length} saved embedding${embeddingRuns.length === 1 ? "" : "s"}${
           activeEmbeddingRun
             ? ` · ${embeddingRunName(activeEmbeddingRun) || embeddingRunKind(activeEmbeddingRun)} open`
             : ""
         }`
-      : view
-        ? embeddingSelection.length > 0
-          ? `${embeddingSelection.length} images focused inside current view`
-          : isViewUpdating
-            ? "Updating server-backed view..."
-            : `${view.total} images / ${view.total_annotations} annotations in view`
-        : "Live sync every 5s";
+      : "No saved embeddings";
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-[1920px] flex-col px-4 py-6 sm:px-6 xl:px-8">
@@ -1299,8 +1295,8 @@ export default function HomePage() {
             datasetName={activeDataset?.name ?? null}
             savedViewName={activeSavedView?.name ?? null}
             summaryParts={currentViewSummary}
-            imageCount={embeddingImageIds ? embeddingGallery?.total ?? embeddingImageIds.length : view?.total ?? 0}
-            annotationCount={embeddingImageIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
+            imageCount={galleryEmbeddingIds ? embeddingGallery?.total ?? galleryEmbeddingIds.length : view?.total ?? 0}
+            annotationCount={galleryEmbeddingIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
             statusLabel={currentViewStatusLabel}
             avgWidth={currentViewMetrics.avgWidth}
             avgHeight={currentViewMetrics.avgHeight}
@@ -1309,6 +1305,7 @@ export default function HomePage() {
             collapsed={currentViewCollapsed}
             onToggle={() => setCurrentViewCollapsed((current) => !current)}
             onClearEmbeddingFocus={clearEmbeddingFocus}
+            onExportCurrentView={exportCurrentView}
             onResetToFullDatasetView={resetToFullDatasetView}
             onSaveCurrentView={saveCurrentView}
             onUpdateSavedView={activeSavedView ? updateCurrentSavedView : undefined}
@@ -1330,7 +1327,7 @@ export default function HomePage() {
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Mission Controls</h2>
                 <p className="mt-1 text-sm text-slate-400">
-                  Server-backed dataset, view, and embedding controls.
+                  Server-backed dataset and saved view controls.
                 </p>
               </div>
               <ChevronButton collapsed={missionControlsCollapsed} />
@@ -1641,8 +1638,8 @@ export default function HomePage() {
               onClick={() => setActionsCollapsed((current) => !current)}
             >
               <div className="min-w-0 flex-1">
-                <h2 className="panel-title text-sm font-semibold">Actions</h2>
-                <p className="mt-1 text-sm text-slate-400">{actionsSummary}</p>
+                <h2 className="panel-title text-sm font-semibold">Embeddings</h2>
+                <p className="mt-1 text-sm text-slate-400">{embeddingsSummary}</p>
               </div>
               <ChevronButton collapsed={actionsCollapsed} />
             </button>
@@ -1654,6 +1651,7 @@ export default function HomePage() {
                   activeRunId={activeEmbeddingRunId}
                   loadingRunId={embeddingLoadingRunId}
                   onOpen={(runId) => void showEmbeddingRun(runId)}
+                  onClose={closeEmbeddingView}
                   onShowView={showEmbeddingRunView}
                   onRename={(runId, name) => void renameEmbeddingRun(runId, name)}
                   onDelete={(run) => void deleteEmbeddingRun(run)}
@@ -1665,9 +1663,6 @@ export default function HomePage() {
                     disabled={isEmbeddingsRunning}
                   >
                     {isEmbeddingsRunning ? "Computing Embeddings..." : "Compute View Embeddings"}
-                  </button>
-                  <button className="action-button px-3 py-2 text-sm font-medium" onClick={exportCurrentView}>
-                    Export Current View (COCO)
                   </button>
                 </div>
                 {embeddingTaskStatus && embeddingTaskStatus.state !== "done" ? (
@@ -1725,8 +1720,8 @@ export default function HomePage() {
 
           <section>
             <Board
-              view={embeddingImageIds ? embeddingGallery : view}
-              loading={embeddingImageIds ? embeddingGalleryLoading : loading}
+              view={galleryEmbeddingIds ? embeddingGallery : view}
+              loading={galleryEmbeddingIds ? embeddingGalleryLoading : loading}
               density={density}
               loadingMore={loadingMore}
               onLoadMore={() => void loadMoreImages()}
@@ -1792,6 +1787,7 @@ function CurrentViewPanel({
   collapsed,
   onToggle,
   onClearEmbeddingFocus,
+  onExportCurrentView,
   onResetToFullDatasetView,
   onSaveCurrentView,
   onUpdateSavedView
@@ -1810,6 +1806,7 @@ function CurrentViewPanel({
   collapsed: boolean;
   onToggle: () => void;
   onClearEmbeddingFocus: () => void;
+  onExportCurrentView: () => void;
   onResetToFullDatasetView: () => void;
   onSaveCurrentView: () => void;
   onUpdateSavedView?: () => void;
@@ -1887,6 +1884,9 @@ function CurrentViewPanel({
             <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onSaveCurrentView}>
               Save Current View
             </button>
+            <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onExportCurrentView}>
+              Export Current View (COCO)
+            </button>
             {onUpdateSavedView ? (
               <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onUpdateSavedView}>
                 Update Saved View
@@ -1934,6 +1934,7 @@ function EmbeddingRunSelect({
   activeRunId,
   loadingRunId,
   onOpen,
+  onClose,
   onShowView,
   onRename,
   onDelete
@@ -1943,6 +1944,7 @@ function EmbeddingRunSelect({
   activeRunId: string | null;
   loadingRunId: string | null;
   onOpen: (runId: string) => void;
+  onClose: () => void;
   onShowView: (run: RunRecord) => void;
   onRename: (runId: string, name: string) => void;
   onDelete: (run: RunRecord) => void;
@@ -1996,7 +1998,7 @@ function EmbeddingRunSelect({
     ? formatEmbeddingRunCaption(activeRun, savedViews)
     : runs.length === 0
       ? "No saved embeddings"
-      : "Choose a saved embedding";
+      : "No Embedding";
   return (
     <div className="mt-4 space-y-2">
       <div className="text-xs text-slate-400" ref={menuRef}>
@@ -2021,6 +2023,22 @@ function EmbeddingRunSelect({
               role="listbox"
               className="mt-1 max-h-72 w-full overflow-auto rounded-xl border border-slate-700 bg-slate-950 py-1 shadow-xl"
             >
+              <button
+                type="button"
+                role="option"
+                aria-selected={activeRunId === null}
+                className={`w-full px-3 py-2 text-left text-sm hover:bg-slate-800 ${
+                  activeRunId === null ? "text-cyan-200" : "text-slate-200"
+                }`}
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (activeRunId !== null) {
+                    onClose();
+                  }
+                }}
+              >
+                No Embedding
+              </button>
               {runs.map((run) => {
                 const caption = formatEmbeddingRunCaption(run, savedViews);
                 const selected = run.id === activeRunId;

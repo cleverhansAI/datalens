@@ -46,9 +46,13 @@ export default function HomePage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<string>("");
   const [view, setView] = useState<ViewResult | null>(null);
+  const [embeddingGallery, setEmbeddingGallery] = useState<ViewResult | null>(null);
+  const [embeddingGalleryLoading, setEmbeddingGalleryLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const galleryPageRef = useRef(1);
-  const viewRef = useRef<ViewResult | null>(null);
+  const embeddingGalleryPageRef = useRef(0);
+  const embeddingGalleryRequestRef = useRef(0);
+  const embeddingFocusIdsRef = useRef<number[] | null>(null);
   const [imageStats, setImageStats] = useState<ImageStats | null>(null);
   const [objectStats, setObjectStats] = useState<ObjectStats | null>(null);
   const [projection, setProjection] = useState<EmbeddingPoint[]>([]);
@@ -340,13 +344,35 @@ export default function HomePage() {
     directoryFilterSummary,
     groupBy
   ]);
-  const boardView = useMemo(
-    () =>
-      embeddingSelection.length > 0
-        ? filterViewToImageIds(view, new Set<number>(embeddingSelection))
-        : view,
-    [embeddingSelection, view]
-  );
+  const embeddingImageIds = useMemo(() => {
+    if (projection.length === 0) {
+      return null;
+    }
+    const source = embeddingSelection.length > 0
+      ? embeddingSelection
+      : projection.map((point) => point.image_id ?? point.entity_id);
+    const ids: number[] = [];
+    const seen = new Set<number>();
+    for (const id of source) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids;
+  }, [embeddingSelection, projection]);
+  embeddingFocusIdsRef.current = embeddingImageIds;
+  const embeddingClassFilters = useMemo<ViewFilter[]>(() => {
+    if (classFilter.length === 1) {
+      return [{ field: "class", operator: "eq", value: classFilter[0] }];
+    }
+    if (classFilter.length > 1) {
+      return [{ field: "class", operator: "in", value: classFilter }];
+    }
+    return [];
+  }, [classFilter]);
+  const embeddingClassFiltersRef = useRef(embeddingClassFilters);
+  embeddingClassFiltersRef.current = embeddingClassFilters;
   const isEmbeddingsRunning =
     embeddingTaskStatus?.state === "queued" || embeddingTaskStatus?.state === "running";
   const currentViewStatusLabel = isEmbeddingsRunning
@@ -406,7 +432,6 @@ export default function HomePage() {
       setClassFilter(extractClassFilter(spec.filters));
       setBboxWidthRange(extractRangeFromFilters(spec.filters, "bbox_width", bboxWidthLimit));
       setBboxHeightRange(extractRangeFromFilters(spec.filters, "bbox_height", bboxHeightLimit));
-      setEmbeddingSelection([]);
     },
     [bboxHeightLimit, bboxWidthLimit]
   );
@@ -491,7 +516,6 @@ export default function HomePage() {
         : null;
       setView(result);
       setPredictionSummary(summary);
-      setEmbeddingSelection([]);
       setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
     } catch (e) {
       setMessage(String(e));
@@ -501,6 +525,34 @@ export default function HomePage() {
   }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter]);
 
   const loadMoreImages = useCallback(async () => {
+    const focusIds = embeddingFocusIdsRef.current;
+    if (focusIds) {
+      if (loadingMore || !datasetId || (embeddingGallery !== null && embeddingGallery.images.length >= embeddingGallery.total)) {
+        return;
+      }
+      const nextPage = embeddingGalleryPageRef.current + 1;
+      const requestId = embeddingGalleryRequestRef.current;
+      setLoadingMore(true);
+      try {
+        const page = await fetchEmbeddingImagePage(
+          datasetId,
+          focusIds,
+          predictionFilter,
+          embeddingClassFiltersRef.current,
+          nextPage
+        );
+        if (requestId !== embeddingGalleryRequestRef.current) {
+          return;
+        }
+        embeddingGalleryPageRef.current = nextPage;
+        setEmbeddingGallery((current) => mergeEmbeddingGalleryPage(current, page));
+      } catch (e) {
+        setMessage(String(e));
+      } finally {
+        setLoadingMore(false);
+      }
+      return;
+    }
     if (!datasetId || !view || loadingMore || view.images.length >= view.total) {
       return;
     }
@@ -518,7 +570,7 @@ export default function HomePage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [buildViewRequest, currentViewSpec, datasetId, loadingMore, predictionFilter, view]);
+  }, [buildViewRequest, currentViewSpec, datasetId, embeddingGallery, loadingMore, predictionFilter, view]);
 
   useEffect(() => {
     if (datasetId) {
@@ -799,57 +851,48 @@ export default function HomePage() {
   }, [datasetId, embeddingTaskId, isEmbeddingsRunning, refreshEmbeddingRuns]);
 
   useEffect(() => {
-    viewRef.current = view;
-  }, [view]);
-
-  useEffect(() => {
-    if (!datasetId || embeddingSelection.length === 0) {
+    const focusIds = embeddingImageIds;
+    const requestId = ++embeddingGalleryRequestRef.current;
+    embeddingGalleryPageRef.current = 1;
+    if (!datasetId || !focusIds) {
+      setEmbeddingGallery(null);
+      setEmbeddingGalleryLoading(false);
       return;
     }
-    const loaded = new Set((viewRef.current?.images ?? []).map((image) => image.id));
-    const missing = embeddingSelection.filter((id) => !loaded.has(id)).slice(0, 500);
-    if (missing.length === 0) {
+    if (focusIds.length === 0) {
+      setEmbeddingGallery(emptyEmbeddingGallery());
+      setEmbeddingGalleryLoading(false);
       return;
     }
     let cancelled = false;
+    setEmbeddingGalleryLoading(true);
     void (async () => {
       try {
-        const result = await api.queryView(
+        const page = await fetchEmbeddingImagePage(
           datasetId,
-          predictionFilter
-            ? {
-                spec: {
-                  filters: [{ field: "id", operator: "in", value: missing }],
-                  group_by: null,
-                  sort_by: null,
-                  sort_desc: false,
-                  page: 1,
-                  page_size: missing.length
-                },
-                prediction_filter: predictionFilter
-              }
-            : {
-                filters: [{ field: "id", operator: "in", value: missing }],
-                group_by: null,
-                sort_by: null,
-                sort_desc: false,
-                page: 1,
-                page_size: missing.length
-              }
+          focusIds,
+          predictionFilter,
+          embeddingClassFilters,
+          1
         );
-        if (!cancelled) {
-          setView((current) => (current ? appendFocusedImages(current, result) : current));
+        if (cancelled || requestId !== embeddingGalleryRequestRef.current) {
+          return;
         }
-      } catch (e) {
-        if (!cancelled) {
-          setMessage(String(e));
+        setEmbeddingGallery(mergeEmbeddingGalleryPage(null, page));
+      } catch (error) {
+        if (!cancelled && requestId === embeddingGalleryRequestRef.current) {
+          setMessage(String(error));
+        }
+      } finally {
+        if (!cancelled && requestId === embeddingGalleryRequestRef.current) {
+          setEmbeddingGalleryLoading(false);
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [datasetId, embeddingSelection, predictionFilter]);
+  }, [datasetId, embeddingClassFilters, embeddingImageIds, predictionFilter]);
 
   async function loadPredictionFile() {
     if (!datasetId || !predictionPath.trim()) {
@@ -1256,8 +1299,8 @@ export default function HomePage() {
             datasetName={activeDataset?.name ?? null}
             savedViewName={activeSavedView?.name ?? null}
             summaryParts={currentViewSummary}
-            imageCount={view?.total ?? 0}
-            annotationCount={view?.total_annotations ?? 0}
+            imageCount={embeddingImageIds ? embeddingGallery?.total ?? embeddingImageIds.length : view?.total ?? 0}
+            annotationCount={embeddingImageIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
             statusLabel={currentViewStatusLabel}
             avgWidth={currentViewMetrics.avgWidth}
             avgHeight={currentViewMetrics.avgHeight}
@@ -1682,8 +1725,8 @@ export default function HomePage() {
 
           <section>
             <Board
-              view={boardView}
-              loading={loading}
+              view={embeddingImageIds ? embeddingGallery : view}
+              loading={embeddingImageIds ? embeddingGalleryLoading : loading}
               density={density}
               loadingMore={loadingMore}
               onLoadMore={() => void loadMoreImages()}
@@ -2466,24 +2509,44 @@ function appendGalleryPage(current: ViewResult, next: ViewResult): ViewResult {
   };
 }
 
-function appendFocusedImages(current: ViewResult, next: ViewResult): ViewResult {
-  const imageIds = new Set(current.images.map((image) => image.id));
-  const annotationIds = new Set(current.annotations.map((annotation) => annotation.id));
-  const images = next.images.filter((image) => !imageIds.has(image.id));
-  const annotations = next.annotations.filter((annotation) => !annotationIds.has(annotation.id));
-  if (images.length === 0 && annotations.length === 0) {
-    return current;
-  }
+function emptyEmbeddingGallery(): ViewResult {
   return {
-    ...current,
-    images: current.images.concat(images),
-    annotations: current.annotations.concat(annotations),
-    predictions: (current.predictions ?? []).concat(
-      (next.predictions ?? []).filter((box) => imageIds.has(box.image_id) === false && images.some((image) => image.id === box.image_id))
-    ),
-    gt_matches: (current.gt_matches ?? []).concat(
-      (next.gt_matches ?? []).filter((match) => images.some((image) => image.id === match.image_id))
-    )
+    total: 0,
+    total_annotations: 0,
+    class_distribution: {},
+    groups: [{ key: "images", count: 0 }],
+    images: [],
+    annotations: [],
+    predictions: [],
+    gt_matches: []
+  };
+}
+
+async function fetchEmbeddingImagePage(
+  datasetId: string,
+  imageIds: number[],
+  predictionFilter: PredictionFilter | null,
+  classFilters: ViewFilter[],
+  pageNumber: number
+): Promise<ViewResult> {
+  const spec: ViewSpec = {
+    filters: [{ field: "id", operator: "in", value: imageIds }, ...classFilters],
+    group_by: null,
+    sort_by: null,
+    sort_desc: false,
+    page: pageNumber,
+    page_size: GALLERY_PAGE_SIZE
+  };
+  return api.queryView(datasetId, predictionFilter ? { spec, prediction_filter: predictionFilter } : spec);
+}
+
+function mergeEmbeddingGalleryPage(current: ViewResult | null, page: ViewResult): ViewResult {
+  const merged = current ? appendGalleryPage(current, page) : page;
+  return {
+    ...merged,
+    total: page.total,
+    total_annotations: page.total_annotations,
+    groups: [{ key: "images", count: page.total }]
   };
 }
 
@@ -2577,91 +2640,6 @@ function formatBboxFilterSummary(
 function isFullRange(range: RangeFilterState, limit: number): boolean {
   const safeLimit = Math.max(1, limit);
   return range.min <= 0 && range.max >= safeLimit;
-}
-
-function buildClassDistribution(annotations: ViewResult["annotations"]): Record<string, number> {
-  return Object.fromEntries(
-    Object.entries(
-      annotations.reduce<Record<string, number>>((accumulator, annotation) => {
-        accumulator[annotation.class_name] = (accumulator[annotation.class_name] ?? 0) + 1;
-        return accumulator;
-      }, {})
-    ).sort(([leftClass, leftCount], [rightClass, rightCount]) => rightCount - leftCount || leftClass.localeCompare(rightClass))
-  );
-}
-
-function buildGroups(
-  images: ViewResult["images"],
-  annotations: ViewResult["annotations"],
-  groupBy: "directory" | "class" | "image_size_bucket"
-): ViewResult["groups"] {
-  if (groupBy === "directory") {
-    return toSortedGroups(
-      images.reduce<Record<string, number>>((accumulator, image) => {
-        accumulator[image.directory_name] = (accumulator[image.directory_name] ?? 0) + 1;
-        return accumulator;
-      }, {})
-    );
-  }
-
-  if (groupBy === "class") {
-    return toSortedGroups(buildClassDistribution(annotations));
-  }
-
-  return toSortedGroups(
-    images.reduce<Record<string, number>>((accumulator, image) => {
-      const area = image.width * image.height;
-      const key = area < 512 * 512 ? "small" : area < 1280 * 720 ? "medium" : "large";
-      accumulator[key] = (accumulator[key] ?? 0) + 1;
-      return accumulator;
-    }, {})
-  );
-}
-
-function toSortedGroups(counts: Record<string, number>): ViewResult["groups"] {
-  return Object.entries(counts)
-    .sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
-    .map(([key, count]) => ({ key, count }));
-}
-
-function filterViewToImageIds(view: ViewResult | null, imageIds: Set<number>): ViewResult | null {
-  if (!view) {
-    return null;
-  }
-
-  const images = view.images.filter((image) => imageIds.has(image.id));
-  const annotations = view.annotations.filter((annotation) => imageIds.has(annotation.image_id));
-  const classDistribution = Object.fromEntries(
-    Object.entries(
-      annotations.reduce<Record<string, number>>((accumulator, annotation) => {
-        accumulator[annotation.class_name] = (accumulator[annotation.class_name] ?? 0) + 1;
-        return accumulator;
-      }, {})
-    ).sort(([leftClass, leftCount], [rightClass, rightCount]) => rightCount - leftCount || leftClass.localeCompare(rightClass))
-  );
-  const groups =
-    view.groups.length > 0
-      ? view.groups.filter((group) =>
-          images.some((image) => {
-            if (group.key === image.directory_name) {
-              return true;
-            }
-            return annotations.some((annotation) => annotation.image_id === image.id && annotation.class_name === group.key);
-          })
-        )
-      : [];
-
-  return {
-    ...view,
-    total: images.length,
-    total_annotations: annotations.length,
-    class_distribution: classDistribution,
-    groups,
-    images,
-    annotations,
-    predictions: (view.predictions ?? []).filter((box) => imageIds.has(box.image_id)),
-    gt_matches: (view.gt_matches ?? []).filter((match) => imageIds.has(match.image_id))
-  };
 }
 
 function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun[]): PredictionFilter | null {

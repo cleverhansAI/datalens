@@ -30,21 +30,26 @@ def serve(
     coco_json: str | None = None,
     image_root: str | None = None,
     dataset_name: str | None = None,
+    predictions: list[str] | None = None,
     port: int | None = None,
     idle_timeout_minutes: int = 30,
     open_browser: bool = True
 ) -> None:
     workspace = resolve_workspace()
     running = read_running_server(workspace.data_root)
+    prediction_args = [_parse_prediction_arg(value) for value in (predictions or [])]
     if running is not None:
         url = f"http://{running.host}:{running.port}"
+        dataset_id = None
         if coco_json:
-            _import_on_running_server(
+            dataset_id = _import_on_running_server(
                 url,
                 coco_json=coco_json,
                 image_root=image_root,
                 dataset_name=dataset_name
             )
+        if dataset_id and prediction_args:
+            _load_predictions_on_server(url, dataset_id, prediction_args)
         print(f"DataLens is already running at {url}", flush=True)
         if open_browser:
             _open_browser(url)
@@ -55,7 +60,11 @@ def serve(
     try:
         if coco_json:
             dataset = _import_dataset(coco_json, image_root, dataset_name)
-            write_session(workspace.data_root, {"dataset_id": dataset.id, "view": None})
+            runs = _load_prediction_files(dataset.id, prediction_args)
+            session: dict[str, object] = {"dataset_id": dataset.id, "view": None}
+            if runs:
+                session["predictions"] = _prediction_session(dataset.id, runs)
+            write_session(workspace.data_root, session)
         remember_workspace(workspace)
         selected_port = port if port is not None else _free_port()
         write_server_lock(workspace.data_root, os.getpid(), HOST, selected_port)
@@ -95,7 +104,7 @@ def _import_on_running_server(
     coco_json: str,
     image_root: str | None,
     dataset_name: str | None
-) -> None:
+) -> str:
     import httpx
 
     from datalens.client import DataLensClient
@@ -111,6 +120,53 @@ def _import_on_running_server(
             json={"dataset_id": dataset["id"], "view": None}
         )
         response.raise_for_status()
+    return str(dataset["id"])
+
+
+def _load_predictions_on_server(url: str, dataset_id: str, predictions: list[tuple[str, str]]) -> None:
+    from datalens.client import DataLensClient
+
+    client = DataLensClient(api_base=f"{url}/api/v1")
+    runs = [client.load_predictions(dataset_id, path, name) for name, path in predictions]
+    _write_prediction_session(url, dataset_id, runs)
+
+
+def _write_prediction_session(url: str, dataset_id: str, runs: list[dict]) -> None:
+    import httpx
+
+    with httpx.Client(timeout=30, trust_env=False) as http:
+        response = http.put(
+            f"{url}/api/v1/session",
+            json={
+                "dataset_id": dataset_id,
+                "view": None,
+                "predictions": _prediction_session(dataset_id, runs)
+            }
+        )
+        response.raise_for_status()
+
+
+def _load_prediction_files(dataset_id: str, predictions: list[tuple[str, str]]) -> list[dict]:
+    from app.models.schemas import PredictionLoadRequest
+    from app.services.prediction_service import prediction_service
+
+    runs = []
+    for name, path in predictions:
+        run = prediction_service.load(dataset_id, PredictionLoadRequest(path=path, name=name))
+        runs.append(run.model_dump(mode="json"))
+    return runs
+
+
+def _prediction_session(dataset_id: str, runs: list[dict]) -> dict[str, object]:
+    from datalens.predictions import default_prediction_session
+
+    return default_prediction_session(dataset_id, runs)
+
+
+def _parse_prediction_arg(value: str) -> tuple[str, str]:
+    from datalens.predictions import parse_prediction_arg
+
+    return parse_prediction_arg(value)
 
 
 def _run_until_stopped(

@@ -2,7 +2,12 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from app.models.schemas import SavedViewCreateRequest, SavedViewUpdateRequest, ViewQueryRequest, ViewSpec
+from app.models.schemas import (
+    SavedViewCreateRequest,
+    SavedViewUpdateRequest,
+    ViewQueryRequest,
+    ViewSpec,
+)
 from app.services.view_service import view_service
 
 router = APIRouter(prefix="/views", tags=["views"])
@@ -13,12 +18,19 @@ def query_view(dataset_id: str, request: dict[str, Any]):
     if "filters" in request or "group_by" in request or "page" in request or "page_size" in request:
         spec = ViewSpec.model_validate(request)
         saved_view_id = None
+        prediction_filter = None
     else:
         parsed = ViewQueryRequest.model_validate(request)
         spec = parsed.spec
         saved_view_id = parsed.saved_view_id
+        prediction_filter = parsed.prediction_filter
     try:
-        return view_service.query(dataset_id, spec, saved_view_id=saved_view_id)
+        return view_service.query(
+            dataset_id,
+            spec,
+            saved_view_id=saved_view_id,
+            prediction_filter=prediction_filter
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

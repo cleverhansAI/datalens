@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import duckdb
@@ -15,6 +16,7 @@ from app.core.workspace import (
     remember_workspace,
     resolve_workspace,
     write_server_lock,
+    write_session,
 )
 from app.main import app
 from app.models.schemas import (
@@ -70,6 +72,29 @@ def test_recent_projects_and_server_lock(tmp_path: Path, monkeypatch) -> None:
 
     write_server_lock(workspace.data_root, 2_000_000_000, "127.0.0.1", 1)
     assert read_running_server(workspace.data_root) is None
+
+
+def test_concurrent_session_writes_leave_a_valid_file(tmp_path: Path) -> None:
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def save(index: int) -> None:
+        barrier.wait()
+        try:
+            write_session(tmp_path, {"dataset_id": str(index), "view": {"page": index}, "predictions": None})
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save, args=(index,)) for index in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    saved = json.loads((tmp_path / "session.json").read_text(encoding="utf-8"))
+    assert saved["dataset_id"] in {str(index) for index in range(8)}
+    assert [path.name for path in tmp_path.iterdir()] == ["session.json"]
 
 
 def test_project_store_reopens_saved_dataset_without_loading_every_file(tmp_path: Path, monkeypatch) -> None:

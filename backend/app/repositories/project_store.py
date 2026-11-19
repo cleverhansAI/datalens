@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +18,7 @@ from app.models.schemas import (
     AnnotationRecord,
     Dataset,
     ImageRecord,
+    PredictionRun,
     RunRecord,
     SavedView,
     ViewSpec,
@@ -198,8 +200,61 @@ class ProjectStore:
     def list_runs(self, dataset_id: str, run_type: str | None = None) -> list[RunRecord]:
         return self._open(dataset_id).list_runs(dataset_id, run_type=run_type)
 
+    def delete_run_record(self, run_id: str) -> None:
+        dataset_id = self._dataset_for_run(run_id)
+        self._open(dataset_id).delete_run_record(run_id)
+        with self._lock:
+            self._catalog["runs"].pop(run_id, None)
+            self._write_catalog()
+
     def latest_run(self, dataset_id: str, run_type: str | None = None) -> RunRecord | None:
         return self._open(dataset_id).latest_run(dataset_id, run_type=run_type)
+
+    def replace_prediction_run(
+        self,
+        *,
+        dataset_id: str,
+        name: str,
+        source_path: str,
+        rows: list[tuple[int, int, int, str, float, float, float, float, float]],
+        unknown_image_count: int,
+        progress: Callable[[int, int], None] | None = None
+    ) -> PredictionRun:
+        self._require_dataset(dataset_id)
+        stored_source = store_user_path(source_path, self.workspace.project_root)
+        run = self._open(dataset_id).replace_prediction_run(
+            dataset_id=dataset_id,
+            name=name,
+            source_path=stored_source,
+            rows=rows,
+            unknown_image_count=unknown_image_count,
+            progress=progress
+        )
+        return run.model_copy(update={"source_path": self._public_path(run.source_path)})
+
+    def list_prediction_runs(self, dataset_id: str) -> list[PredictionRun]:
+        self._require_dataset(dataset_id)
+        return [
+            run.model_copy(update={"source_path": self._public_path(run.source_path)})
+            for run in self._open(dataset_id).list_prediction_runs(dataset_id)
+        ]
+
+    def get_prediction_run(self, dataset_id: str, run_id: str) -> PredictionRun:
+        self._require_dataset(dataset_id)
+        run = self._open(dataset_id).get_prediction_run(dataset_id, run_id)
+        return run.model_copy(update={"source_path": self._public_path(run.source_path)})
+
+    def delete_prediction_run(self, dataset_id: str, run_id: str) -> None:
+        self._require_dataset(dataset_id)
+        self._open(dataset_id).delete_prediction_run(dataset_id, run_id)
+
+    def list_prediction_rows(
+        self,
+        dataset_id: str,
+        run_id: str
+    ) -> list[tuple[int, int, int, str, float, float, float, float, float]]:
+        self._require_dataset(dataset_id)
+        return self._open(dataset_id).list_prediction_rows(dataset_id, run_id)
 
     def _open(self, dataset_id: str) -> DuckDBRepository:
         with self._lock:

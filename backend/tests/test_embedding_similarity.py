@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -13,6 +15,77 @@ from app.models.schemas import (
 )
 from app.repositories import repo
 from app.services.embedding_service import embedding_service
+
+
+def test_rename_embedding_stores_name_and_blank_clears_it(tmp_path: Path) -> None:
+    from app.repositories import get_repo, set_repo
+    from app.repositories.duckdb_repo import DuckDBRepository
+
+    previous = get_repo()
+    isolated = DuckDBRepository(str(tmp_path / "rename.duckdb"))
+    set_repo(isolated)
+    try:
+        dataset = isolated.create_dataset(name="emb-rename", source_uri="rename.json", images=[], annotations=[])
+        run = isolated.create_run_record(
+            dataset_id=dataset.id,
+            run_type="embedding",
+            status="done",
+            config={"mode": "image", "image_count": 3}
+        )
+
+        named = embedding_service.rename(run.id, "  Harbor clusters  ")
+
+        assert named.config["name"] == "Harbor clusters"
+        assert named.config["mode"] == "image"
+        assert named.config["image_count"] == 3
+
+        cleared = embedding_service.rename(run.id, "   ")
+
+        assert "name" not in cleared.config
+        assert cleared.config["image_count"] == 3
+    finally:
+        isolated.close()
+        set_repo(previous)
+
+
+def test_delete_embedding_removes_run_and_artifacts(tmp_path: Path) -> None:
+    from app.repositories import get_repo, set_repo
+    from app.repositories.duckdb_repo import DuckDBRepository
+
+    previous = get_repo()
+    isolated = DuckDBRepository(str(tmp_path / "delete.duckdb"))
+    set_repo(isolated)
+    try:
+        dataset = isolated.create_dataset(name="emb-delete", source_uri="delete.json", images=[], annotations=[])
+        run = isolated.create_run_record(
+            dataset_id=dataset.id,
+            run_type="embedding",
+            status="done",
+            config={"mode": "image", "image_count": 2}
+        )
+        artifact_dir = tmp_path / "artifacts" / run.id
+        artifact_dir.mkdir(parents=True)
+        parquet_path = artifact_dir / "vectors.parquet"
+        parquet_path.write_bytes(b"vectors")
+        crops_path = artifact_dir / "crops.json"
+        crops_path.write_text("[]", encoding="utf-8")
+        isolated.update_run_record(
+            run.id,
+            artifact_path=str(parquet_path),
+            artifact_paths={"parquet": str(parquet_path), "crops": str(crops_path)}
+        )
+
+        embedding_service.delete(run.id)
+
+        assert not artifact_dir.exists()
+        try:
+            isolated.get_run_record(run.id)
+            raise AssertionError("deleted embedding run should be gone")
+        except KeyError:
+            pass
+    finally:
+        isolated.close()
+        set_repo(previous)
 
 
 def test_embedding_similarity_pairs_exist() -> None:

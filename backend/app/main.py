@@ -10,7 +10,9 @@ from app.api.v1 import (
     duplicates,
     embeddings,
     exports,
+    files,
     media,
+    predictions,
     session,
     stats,
     tasks,
@@ -45,6 +47,8 @@ async def record_activity(_request, call_next):
 
 
 app.include_router(datasets.router, prefix="/api/v1")
+app.include_router(files.router, prefix="/api/v1")
+app.include_router(predictions.router, prefix="/api/v1")
 app.include_router(views.router, prefix="/api/v1")
 app.include_router(embeddings.router, prefix="/api/v1")
 app.include_router(stats.router, prefix="/api/v1")

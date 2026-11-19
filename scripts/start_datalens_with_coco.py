@@ -393,6 +393,12 @@ def main() -> None:
         help="Image root directory for relative file_name entries in COCO."
     )
     parser.add_argument("--dataset-name", default="coco-dataset", help="Dataset display name.")
+    parser.add_argument(
+        "--predictions",
+        action="append",
+        default=[],
+        help="Detection JSON path, or name=path. Repeat to compare several runs on this dataset."
+    )
     parser.add_argument("--api-base", default="http://127.0.0.1:8000/api/v1", help="Backend API base URL.")
     parser.add_argument(
         "--api-timeout-seconds",
@@ -444,6 +450,16 @@ def main() -> None:
             "or inspect backend log for loader bottlenecks.\n"
             f"Backend log: {backend_log}"
         ) from exc
+
+    if args.predictions:
+        from datalens.predictions import import_prediction_files
+
+        print("Loading predictions onto the open dataset...")
+        runs = import_prediction_files(client, dataset["id"], args.predictions)
+        for run in runs:
+            unknown = run.get("unknown_image_count") or 0
+            suffix = f", {unknown} unknown image ids" if unknown else ""
+            print(f"Loaded {run['name']}: {run['detection_count']} boxes{suffix}")
 
     print("")
     print("Dataset ingested successfully.")

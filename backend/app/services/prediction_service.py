@@ -1,0 +1,721 @@
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from app.core.workspace import load_stored_path
+from app.models.schemas import (
+    CalibrationBinRecord,
+    ClassMetricRecord,
+    ConfusionCellRecord,
+    GtMatchRecord,
+    PredictionBoxRecord,
+    PredictionFilter,
+    PredictionLoadRequest,
+    PredictionRun,
+    PredictionSummary,
+    PredictionSummaryRequest,
+    PRPointRecord,
+    RunMetricRecord,
+    SizeBinRecord,
+)
+from app.repositories import repo
+from app.services.detection_eval import (
+    Box,
+    ImageEval,
+    class_average_precision,
+    collect_failure_targets,
+    display_gt_outcome,
+    images_in_score_bin,
+    match_predictions,
+    mean_ap,
+    operating_metrics,
+    select_image_ids,
+    SizeWindow,
+    size_window_from,
+    slice_stats,
+)
+
+
+class PredictionService:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._boxes: dict[tuple[str, str], list[Box]] = {}
+        self._ground_truth: dict[str, list[Box]] = {}
+        self._image_ids: dict[str, set[int]] = {}
+        self._categories: dict[str, dict[int, str]] = {}
+        self._matches: dict[tuple[str, str, float, tuple[str, ...]], dict[int, ImageEval]] = {}
+        self._ap: dict[tuple[str, str, tuple[str, ...]], dict[str, tuple[float | None, float | None]]] = {}
+
+    def load(
+        self,
+        dataset_id: str,
+        request: PredictionLoadRequest,
+        progress_callback: Callable[..., None] | None = None
+    ) -> PredictionRun:
+        bundle = repo.get_dataset_bundle(dataset_id)
+        source = self._resolve_path(request.path)
+        if not Path(source).is_file():
+            raise ValueError(f"Prediction file not found: {source}")
+        known_ids = {image.id for image in bundle.images}
+        categories = self._category_names(dataset_id, bundle.dataset.source_uri, bundle.annotations)
+        report = _ProgressReport(progress_callback)
+        rows, unknown_count = _parse_detection_file(source, categories, known_ids, report)
+        name = request.name or Path(source).stem
+
+        def on_saved(done: int, total: int) -> None:
+            fraction = _SAVE_START if total == 0 else _SAVE_START + (1.0 - _SAVE_START) * (done / total)
+            report(
+                fraction,
+                f"Saving boxes ({done:,} / {total:,})",
+                completed=done,
+                total=total,
+                force=done in (0, total)
+            )
+
+        run = repo.replace_prediction_run(
+            dataset_id=dataset_id,
+            name=name,
+            source_path=source,
+            rows=rows,
+            unknown_image_count=unknown_count,
+            progress=on_saved
+        )
+        self._invalidate(dataset_id, run.id)
+        report(1.0, f"Loaded {run.detection_count:,} boxes", force=True)
+        return run
+
+    def list_runs(self, dataset_id: str) -> list[PredictionRun]:
+        return repo.list_prediction_runs(dataset_id)
+
+    def delete_run(self, dataset_id: str, run_id: str) -> None:
+        repo.delete_prediction_run(dataset_id, run_id)
+        self._invalidate(dataset_id, run_id)
+
+    def summary(self, dataset_id: str, request: PredictionSummaryRequest) -> PredictionSummary:
+        runs = self.list_runs(dataset_id)
+        by_id = {run.id: run for run in runs}
+        selected = request.run_ids or [run.id for run in runs]
+        ignored = set(request.ignored_classes)
+        records: list[RunMetricRecord] = []
+        notes: list[str] = []
+        for run_id in selected:
+            run = by_id.get(run_id)
+            if run is None:
+                raise KeyError(f"Prediction run not found: {run_id}")
+            matches = self._matches_for(dataset_id, run_id, request.iou_threshold, ignored)
+            ap_by_class = self._ap_for(dataset_id, run_id, ignored)
+            size = _size_window(request)
+            selected_classes = _selected_classes(request)
+            scoped_ap = ap_by_class
+            if selected_classes is not None:
+                scoped_ap = {
+                    name: value for name, value in ap_by_class.items() if name in selected_classes
+                }
+            headline = operating_metrics(
+                matches,
+                score_threshold=request.score_threshold,
+                iou_threshold=request.iou_threshold,
+                classes=selected_classes,
+                ap_by_class=scoped_ap,
+                size=size
+            )
+            class_rows = headline.per_class if selected_classes is None else operating_metrics(
+                matches,
+                score_threshold=request.score_threshold,
+                iou_threshold=request.iou_threshold,
+                classes=None,
+                ap_by_class=ap_by_class,
+                size=size
+            ).per_class
+            ap50, ap5095 = mean_ap(scoped_ap)
+            records.append(
+                RunMetricRecord(
+                    run_id=run.id,
+                    run_name=run.name,
+                    detection_count=run.detection_count,
+                    unknown_image_count=run.unknown_image_count,
+                    score_min=run.score_min,
+                    score_max=run.score_max,
+                    precision=headline.precision,
+                    recall=headline.recall,
+                    f1=headline.f1,
+                    tp=headline.tp,
+                    fp=headline.fp,
+                    fn=headline.fn,
+                    ap50=ap50,
+                    ap50_95=ap5095,
+                    per_class=[
+                        ClassMetricRecord(
+                            class_name=item.class_name,
+                            precision=item.precision,
+                            recall=item.recall,
+                            f1=item.f1,
+                            tp=item.tp,
+                            fp=item.fp,
+                            fn=item.fn,
+                            ap50=item.ap50,
+                            ap50_95=item.ap50_95
+                        )
+                        for item in class_rows
+                    ],
+                    pr_curve=[
+                        PRPointRecord(score=point.score, precision=point.precision, recall=point.recall)
+                        for point in headline.pr_curve
+                    ],
+                    calibration=[
+                        CalibrationBinRecord(
+                            index=item.index,
+                            low=item.low,
+                            high=item.high,
+                            count=item.count,
+                            mean_score=item.mean_score,
+                            precision=item.precision
+                        )
+                        for item in headline.calibration
+                    ],
+                    ece=headline.ece,
+                    size_bins=[
+                        SizeBinRecord(
+                            label=item.label,
+                            low=item.low,
+                            high=item.high,
+                            gt_count=item.gt_count,
+                            matched=item.matched,
+                            recall=item.recall
+                        )
+                        for item in headline.size_bins
+                    ],
+                    confusion=[
+                        ConfusionCellRecord(gt_class=cell.gt_class, pred_class=cell.pred_class, count=cell.count)
+                        for cell in headline.confusion[:24]
+                    ]
+                )
+            )
+            if run.score_min >= 0.05:
+                notes.append(
+                    f"{run.name} starts at score {run.score_min:.2f}, so AP only reflects the loaded boxes."
+                )
+        selected_classes = _selected_classes(request)
+        if selected_classes is not None:
+            names = ", ".join(sorted(selected_classes))
+            notes.append(f"Metrics combine the selected classes ({names}) at the current score, IoU, and box size.")
+        if _size_window(request) is not None:
+            notes.append("Precision, recall, and F1 count boxes inside the selected width and height. AP still uses every box size.")
+        return PredictionSummary(
+            runs=records,
+            score_threshold=request.score_threshold,
+            iou_threshold=request.iou_threshold,
+            class_name=request.class_name,
+            class_names=sorted(selected_classes) if selected_classes is not None else [],
+            min_width=request.min_width,
+            max_width=request.max_width,
+            min_height=request.min_height,
+            max_height=request.max_height,
+            note=" ".join(notes)
+        )
+
+    def filter_image_ids(
+        self,
+        dataset_id: str,
+        candidate_ids: list[int],
+        prediction_filter: PredictionFilter
+    ) -> list[int] | None:
+        if not prediction_filter.active_run_id:
+            return None
+        ignored = set(prediction_filter.ignored_classes)
+        classes = set(prediction_filter.classes)
+        active = self._slice_map(dataset_id, prediction_filter.active_run_id, prediction_filter, ignored, classes)
+        other = None
+        if prediction_filter.compare_run_id:
+            other = self._slice_map(
+                dataset_id,
+                prediction_filter.compare_run_id,
+                prediction_filter,
+                ignored,
+                classes
+            )
+        bin_ids = None
+        if prediction_filter.score_bin is not None:
+            matches = self._matches_for(
+                dataset_id,
+                prediction_filter.active_run_id,
+                prediction_filter.iou_threshold,
+                ignored
+            )
+            bin_ids = images_in_score_bin(matches, bin_index=prediction_filter.score_bin, classes=classes)
+        return select_image_ids(
+            candidate_ids,
+            active,
+            other=other,
+            metric=prediction_filter.metric,
+            percentile=prediction_filter.percentile,
+            worst=prediction_filter.worst,
+            false_alarms=prediction_filter.false_alarms,
+            compare=prediction_filter.compare_run_id is not None,
+            class_or_size=_has_size_constraint(prediction_filter),
+            bin_ids=bin_ids
+        )
+
+    def overlays_for_images(
+        self,
+        dataset_id: str,
+        image_ids: list[int],
+        prediction_filter: PredictionFilter
+    ) -> tuple[list[PredictionBoxRecord], list[GtMatchRecord]]:
+        if not prediction_filter.active_run_id:
+            return [], []
+        ignored = set(prediction_filter.ignored_classes)
+        classes = set(prediction_filter.classes)
+        visible = prediction_filter.visible_run_ids or [prediction_filter.active_run_id]
+        runs = {run.id: run for run in self.list_runs(dataset_id)}
+        wanted = set(image_ids)
+        boxes: list[PredictionBoxRecord] = []
+        gt_matches: list[GtMatchRecord] = []
+        for run_id in visible:
+            run = runs.get(run_id)
+            if run is None:
+                continue
+            matches = self._matches_for(dataset_id, run_id, prediction_filter.iou_threshold, ignored)
+            for image_id in image_ids:
+                image = matches.get(image_id)
+                if image is None:
+                    continue
+                for pred in image.preds:
+                    if pred.score < prediction_filter.score_threshold or pred.outcome == "ignored":
+                        continue
+                    if classes and pred.class_name not in classes:
+                        continue
+                    boxes.append(
+                        PredictionBoxRecord(
+                            id=pred.id,
+                            run_id=run.id,
+                            run_name=run.name,
+                            image_id=image_id,
+                            class_id=pred.class_id,
+                            class_name=pred.class_name,
+                            bbox_xywh=pred.bbox,
+                            score=pred.score,
+                            outcome=pred.outcome,
+                            iou=pred.iou,
+                            matched_gt_id=pred.matched_gt_id
+                        )
+                    )
+                if run_id != prediction_filter.active_run_id:
+                    continue
+                for gt in image.gts:
+                    outcome, iou, matched_id = display_gt_outcome(
+                        gt,
+                        image.preds,
+                        score_threshold=prediction_filter.score_threshold,
+                        iou_threshold=prediction_filter.iou_threshold
+                    )
+                    gt_matches.append(
+                        GtMatchRecord(
+                            annotation_id=gt.id,
+                            image_id=image_id,
+                            outcome=outcome,
+                            iou=iou,
+                            matched_prediction_id=matched_id
+                        )
+                    )
+        boxes = [box for box in boxes if box.image_id in wanted]
+        return boxes, gt_matches
+
+    def failure_targets(
+        self,
+        dataset_id: str,
+        prediction_filter: PredictionFilter,
+        candidate_ids: list[int],
+        *,
+        outcomes: set[str],
+        max_crops: int
+    ):
+        restricted = self.filter_image_ids(dataset_id, candidate_ids, prediction_filter)
+        image_ids = restricted if restricted is not None else candidate_ids
+        ignored = set(prediction_filter.ignored_classes)
+        matches = self._matches_for(
+            dataset_id,
+            prediction_filter.active_run_id,
+            prediction_filter.iou_threshold,
+            ignored
+        )
+        return collect_failure_targets(
+            matches,
+            image_ids,
+            score_threshold=prediction_filter.score_threshold,
+            iou_threshold=prediction_filter.iou_threshold,
+            classes=set(prediction_filter.classes),
+            max_side=prediction_filter.max_side,
+            outcomes=outcomes,
+            max_crops=max_crops,
+            size=_size_window(prediction_filter)
+        )
+
+    def _slice_map(self, dataset_id, run_id, prediction_filter, ignored, classes):
+        matches = self._matches_for(dataset_id, run_id, prediction_filter.iou_threshold, ignored)
+        return {
+            image_id: slice_stats(
+                image,
+                image_id=image_id,
+                score_threshold=prediction_filter.score_threshold,
+                iou_threshold=prediction_filter.iou_threshold,
+                classes=classes,
+                max_side=prediction_filter.max_side,
+                size=_size_window(prediction_filter)
+            )
+            for image_id, image in matches.items()
+        }
+
+    def _matches_for(
+        self,
+        dataset_id: str,
+        run_id: str,
+        iou_threshold: float,
+        ignored: set[str]
+    ) -> dict[int, ImageEval]:
+        key = (dataset_id, run_id, round(float(iou_threshold), 4), tuple(sorted(ignored)))
+        with self._lock:
+            cached = self._matches.get(key)
+        if cached is not None:
+            return cached
+        matched = match_predictions(
+            self._ground_truth_boxes(dataset_id),
+            self._prediction_boxes(dataset_id, run_id),
+            iou_threshold=iou_threshold,
+            ignored_classes=ignored
+        )
+        with self._lock:
+            self._matches[key] = matched
+        return matched
+
+    def _ap_for(self, dataset_id: str, run_id: str, ignored: set[str]):
+        key = (dataset_id, run_id, tuple(sorted(ignored)))
+        with self._lock:
+            cached = self._ap.get(key)
+        if cached is not None:
+            return cached
+        scores = class_average_precision(
+            self._ground_truth_boxes(dataset_id),
+            self._prediction_boxes(dataset_id, run_id),
+            ignored_classes=ignored
+        )
+        with self._lock:
+            self._ap[key] = scores
+        return scores
+
+    def _prediction_boxes(self, dataset_id: str, run_id: str) -> list[Box]:
+        key = (dataset_id, run_id)
+        with self._lock:
+            cached = self._boxes.get(key)
+        if cached is not None:
+            return cached
+        rows = repo.list_prediction_rows(dataset_id, run_id)
+        boxes = [
+            Box(
+                id=row[0],
+                image_id=row[1],
+                class_id=row[2],
+                class_name=row[3],
+                bbox=(row[4], row[5], row[6], row[7]),
+                score=row[8]
+            )
+            for row in rows
+        ]
+        with self._lock:
+            self._boxes[key] = boxes
+        return boxes
+
+    def _ground_truth_boxes(self, dataset_id: str) -> list[Box]:
+        with self._lock:
+            cached = self._ground_truth.get(dataset_id)
+        if cached is not None:
+            return cached
+        bundle = repo.get_dataset_bundle(dataset_id)
+        boxes = [
+            Box(
+                id=ann.id,
+                image_id=ann.image_id,
+                class_id=ann.class_id,
+                class_name=ann.class_name,
+                bbox=ann.bbox_xywh,
+                score=1.0
+            )
+            for ann in bundle.annotations
+        ]
+        with self._lock:
+            self._ground_truth[dataset_id] = boxes
+            self._image_ids[dataset_id] = {image.id for image in bundle.images}
+        return boxes
+
+    def _category_names(self, dataset_id: str, source_uri: str, annotations) -> dict[int, str]:
+        with self._lock:
+            cached = self._categories.get(dataset_id)
+        if cached is not None:
+            return cached
+        names = {int(ann.class_id): ann.class_name for ann in annotations}
+        path = self._resolve_path(source_uri)
+        if Path(path).is_file():
+            try:
+                with Path(path).open("r", encoding="utf-8") as handle:
+                    payload = json.load(handle)
+                for category in payload.get("categories") or []:
+                    class_id = int(category["id"])
+                    names.setdefault(class_id, str(category.get("name") or f"class_{class_id}"))
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+                pass
+        with self._lock:
+            self._categories[dataset_id] = names
+        return names
+
+    def _resolve_path(self, stored: str) -> str:
+        workspace = getattr(repo, "workspace", None)
+        project_root = getattr(workspace, "project_root", None)
+        return load_stored_path(stored, project_root)
+
+    def _invalidate(self, dataset_id: str, run_id: str | None = None) -> None:
+        with self._lock:
+            self._ground_truth.pop(dataset_id, None)
+            self._image_ids.pop(dataset_id, None)
+            self._categories.pop(dataset_id, None)
+            for key in list(self._boxes):
+                if key[0] == dataset_id and (run_id is None or key[1] == run_id):
+                    self._boxes.pop(key, None)
+            for key in list(self._matches):
+                if key[0] == dataset_id and (run_id is None or key[1] == run_id):
+                    self._matches.pop(key, None)
+            for key in list(self._ap):
+                if key[0] == dataset_id and (run_id is None or key[1] == run_id):
+                    self._ap.pop(key, None)
+
+
+def _parse_detection_file(
+    path: str,
+    categories: dict[int, str],
+    known_image_ids: set[int],
+    report: _ProgressReport | None = None
+) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
+    reporter = report or _ProgressReport(None)
+    text = _read_text(path, reporter)
+    reporter(_READ_END, "Parsing detections", force=True)
+    index = _skip_ws(text, 0)
+    if index >= len(text):
+        raise ValueError("Prediction file is empty.")
+    if text[index] == "[":
+        return _rows_from_detection_stream(text, index + 1, categories, known_image_ids, reporter)
+    if text[index] != "{":
+        raise TypeError("Prediction file must be a COCO results list or a COCO dict.")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Prediction file is not valid JSON: {exc}") from exc
+    file_categories = dict(categories)
+    for category in payload.get("categories") or []:
+        class_id = int(category["id"])
+        name = str(category.get("name") or file_categories.get(class_id) or f"class_{class_id}")
+        file_categories[class_id] = name
+    detections = payload.get("annotations") or payload.get("detections") or []
+    rows, unknown = _rows_from_detections(
+        detections,
+        file_categories,
+        known_image_ids,
+        reporter,
+        _READ_END,
+        _PARSE_END
+    )
+    return rows, unknown
+
+
+def _read_text(path: str, report: _ProgressReport) -> str:
+    source = Path(path)
+    size = max(source.stat().st_size, 1)
+    chunks: list[bytes] = []
+    read = 0
+    with source.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            read += len(chunk)
+            report(
+                _READ_END * read / size,
+                f"Reading file ({_format_bytes(read)} / {_format_bytes(size)})",
+                completed=read,
+                total=size
+            )
+    try:
+        return b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Prediction file must be UTF-8 JSON.") from exc
+
+
+def _rows_from_detection_stream(
+    text: str,
+    start: int,
+    categories: dict[int, str],
+    known_image_ids: set[int],
+    report: _ProgressReport
+) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
+    decoder = json.JSONDecoder()
+    length = max(len(text), 1)
+    index = start
+    rows: list[tuple[int, int, int, str, float, float, float, float, float]] = []
+    unknown = 0
+    seen = 0
+    while index < len(text):
+        index = _skip_ws(text, index)
+        if index >= len(text) or text[index] == "]":
+            break
+        if text[index] == ",":
+            index += 1
+            continue
+        try:
+            item, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Prediction file is not valid JSON: {exc}") from exc
+        index = end
+        seen += 1
+        if isinstance(item, dict):
+            row, skipped = _detection_row(item, seen, categories, known_image_ids)
+            if skipped:
+                unknown += 1
+            elif row is not None:
+                rows.append(row)
+        if seen % 2000 == 0:
+            report(
+                _READ_END + (_PARSE_END - _READ_END) * (index / length),
+                f"Parsing detections ({seen:,} boxes)"
+            )
+    report(_PARSE_END, f"Parsed {seen:,} boxes", force=True)
+    return rows, unknown
+
+
+def _rows_from_detections(
+    detections: list,
+    categories: dict[int, str],
+    known_image_ids: set[int],
+    report: _ProgressReport,
+    start_fraction: float,
+    end_fraction: float
+) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
+    rows: list[tuple[int, int, int, str, float, float, float, float, float]] = []
+    unknown = 0
+    total = len(detections)
+    for index, item in enumerate(detections, start=1):
+        if not isinstance(item, dict):
+            continue
+        row, skipped = _detection_row(item, index, categories, known_image_ids)
+        if skipped:
+            unknown += 1
+        elif row is not None:
+            rows.append(row)
+        if total and (index == total or index % 2000 == 0):
+            fraction = start_fraction + (end_fraction - start_fraction) * (index / total)
+            report(
+                fraction,
+                f"Reading boxes ({index:,} / {total:,})",
+                completed=index,
+                total=total
+            )
+    return rows, unknown
+
+
+def _detection_row(
+    item: dict,
+    index: int,
+    categories: dict[int, str],
+    known_image_ids: set[int]
+) -> tuple[tuple[int, int, int, str, float, float, float, float, float] | None, bool]:
+    image_id = int(item["image_id"])
+    if image_id not in known_image_ids:
+        return None, True
+    class_id = int(item["category_id"])
+    bbox = item.get("bbox") or [0, 0, 0, 0]
+    x, y, width, height = (float(value) for value in bbox[:4])
+    score = float(item.get("score", 1.0))
+    return (
+        index,
+        image_id,
+        class_id,
+        categories.get(class_id, f"class_{class_id}"),
+        x,
+        y,
+        width,
+        height,
+        score
+    ), False
+
+
+def _skip_ws(text: str, index: int) -> int:
+    length = len(text)
+    while index < length and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+_READ_END = 0.08
+_PARSE_END = 0.25
+_SAVE_START = 0.25
+
+
+def _selected_classes(source) -> set[str] | None:
+    names = [str(name) for name in (getattr(source, "class_names", None) or []) if str(name).strip()]
+    single = getattr(source, "class_name", None)
+    if single and single not in names:
+        names.append(str(single))
+    if not names:
+        return None
+    return set(names)
+
+
+def _size_window(source) -> SizeWindow | None:
+    return size_window_from(
+        min_width=source.min_width,
+        max_width=source.max_width,
+        min_height=source.min_height,
+        max_height=source.max_height
+    )
+
+
+def _has_size_constraint(prediction_filter: PredictionFilter) -> bool:
+    return prediction_filter.max_side is not None or _size_window(prediction_filter) is not None
+
+
+def _format_bytes(size: int) -> str:
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+class _ProgressReport:
+    def __init__(self, callback: Callable[..., None] | None) -> None:
+        self._callback = callback
+        self._last = 0.0
+
+    def __call__(
+        self,
+        fraction: float,
+        message: str,
+        *,
+        force: bool = False,
+        completed: int | None = None,
+        total: int | None = None
+    ) -> None:
+        if self._callback is None:
+            return
+        now = time.monotonic()
+        if not force and self._last and now - self._last < 0.2:
+            return
+        self._last = now
+        bounded = max(0.0, min(float(fraction), 1.0))
+        if completed is None:
+            self._callback(bounded, message)
+            return
+        self._callback(bounded, message, completed=completed, total=total)
+
+
+prediction_service = PredictionService()

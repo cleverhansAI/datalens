@@ -5,12 +5,24 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import { StatsPanels } from "@/features/dashboards/StatsPanels";
 import { EmbeddingMap } from "@/features/embeddings/EmbeddingMap";
+import { PredictionCharts } from "@/features/predictions/PredictionCharts";
+import {
+  defaultPredictionSettings,
+  PREDICTION_RUN_COLORS,
+  PredictionPanel,
+  type PredictionSettings
+} from "@/features/predictions/PredictionPanel";
 import {
   api,
   type Dataset,
   type EmbeddingPoint,
   type ImageStats,
   type ObjectStats,
+  type PredictionFilter,
+  type PredictionRun,
+  type PredictionSession,
+  type PredictionSummary,
+  type RunRecord,
   type SavedView,
   type TaskStatus as ApiTaskStatus,
   type ViewFilter,
@@ -40,6 +52,9 @@ export default function HomePage() {
   const [imageStats, setImageStats] = useState<ImageStats | null>(null);
   const [objectStats, setObjectStats] = useState<ObjectStats | null>(null);
   const [projection, setProjection] = useState<EmbeddingPoint[]>([]);
+  const [embeddingRuns, setEmbeddingRuns] = useState<RunRecord[]>([]);
+  const [activeEmbeddingRunId, setActiveEmbeddingRunId] = useState<string | null>(null);
+  const [embeddingLoadingRunId, setEmbeddingLoadingRunId] = useState<string | null>(null);
   const [embeddingSelection, setEmbeddingSelection] = useState<number[]>([]);
   const [savedViews, setSavedViews] = useState<SavedView[]>([]);
   const [savedViewsLoading, setSavedViewsLoading] = useState<boolean>(false);
@@ -54,7 +69,16 @@ export default function HomePage() {
   const [currentViewCollapsed, setCurrentViewCollapsed] = useState<boolean>(true);
   const [missionControlsCollapsed, setMissionControlsCollapsed] = useState<boolean>(true);
   const [filtersCollapsed, setFiltersCollapsed] = useState<boolean>(true);
-  const [actionsCollapsed, setActionsCollapsed] = useState<boolean>(true);
+  const [predictionsCollapsed, setPredictionsCollapsed] = useState<boolean>(false);
+  const [boundPredictionDataset, setBoundPredictionDataset] = useState<string | null>(null);
+  const [predictionRuns, setPredictionRuns] = useState<PredictionRun[]>([]);
+  const [predictionSettings, setPredictionSettings] = useState<PredictionSettings>(defaultPredictionSettings);
+  const [predictionSummary, setPredictionSummary] = useState<PredictionSummary | null>(null);
+  const [predictionPath, setPredictionPath] = useState("");
+  const [predictionName, setPredictionName] = useState("");
+  const [predictionBusy, setPredictionBusy] = useState(false);
+  const [predictionTask, setPredictionTask] = useState<ApiTaskStatus | null>(null);
+  const [actionsCollapsed, setActionsCollapsed] = useState<boolean>(false);
   const [directoryFilterCollapsed, setDirectoryFilterCollapsed] = useState<boolean>(true);
   const [classFilterCollapsed, setClassFilterCollapsed] = useState<boolean>(true);
   const [bboxFiltersCollapsed, setBboxFiltersCollapsed] = useState<boolean>(true);
@@ -63,10 +87,23 @@ export default function HomePage() {
   const [message, setMessage] = useState<string>("");
   const [embeddingTaskId, setEmbeddingTaskId] = useState<string | null>(null);
   const [embeddingTaskStatus, setEmbeddingTaskStatus] = useState<ApiTaskStatus | null>(null);
+  const [embeddingJob, setEmbeddingJob] = useState<"view" | "crops" | null>(null);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
   const pendingDatasetIdRef = useRef("");
   const pendingViewRef = useRef<{ datasetId: string; spec: ViewSpec } | null>(null);
+  const pendingPredictionsRef = useRef<PredictionSession | null>(null);
+  const seenPredictionRunIds = useRef<Set<string>>(new Set());
+  const predictionRunsReady = useRef(false);
+  const projectionCacheRef = useRef<Map<string, EmbeddingPoint[]>>(new Map());
+  const embeddingRequestRef = useRef(0);
+  const embeddingListRequestRef = useRef(0);
+  const datasetTokenRef = useRef(0);
+  const followLatestEmbeddingRef = useRef(false);
+  const activeEmbeddingRunIdRef = useRef<string | null>(null);
+  const embeddingTaskIdRef = useRef<string | null>(null);
+  activeEmbeddingRunIdRef.current = activeEmbeddingRunId;
+  embeddingTaskIdRef.current = embeddingTaskId;
 
   const refreshDatasets = useCallback(async () => {
     setDatasetsLoading(true);
@@ -117,6 +154,9 @@ export default function HomePage() {
         if (session.dataset_id && session.view) {
           pendingViewRef.current = { datasetId: session.dataset_id, spec: session.view };
         }
+        if (session.predictions && session.predictions.dataset_id === session.dataset_id) {
+          pendingPredictionsRef.current = session.predictions;
+        }
       })
       .catch(() => undefined)
       .finally(() => {
@@ -149,11 +189,41 @@ export default function HomePage() {
     setSavedViews([]);
     setSelectedSavedViewId("");
     setProjection([]);
+    setEmbeddingRuns([]);
+    setActiveEmbeddingRunId(null);
+    setEmbeddingLoadingRunId(null);
     setEmbeddingSelection([]);
+    datasetTokenRef.current += 1;
+    projectionCacheRef.current.clear();
+    followLatestEmbeddingRef.current = false;
+    activeEmbeddingRunIdRef.current = null;
+    embeddingTaskIdRef.current = null;
     setEmbeddingTaskId(null);
     setEmbeddingTaskStatus(null);
+    setEmbeddingJob(null);
+    setPredictionRuns([]);
+    seenPredictionRunIds.current = new Set();
+    predictionRunsReady.current = false;
+    setPredictionSummary(null);
+    setPredictionPath("");
+    setPredictionName("");
     setMessage("");
   }, [datasetId]);
+
+  if (datasetId !== boundPredictionDataset) {
+    const savedPredictions = pendingPredictionsRef.current;
+    if (savedPredictions && savedPredictions.dataset_id === datasetId) {
+      setPredictionSettings(settingsFromSession(savedPredictions));
+      setPredictionsCollapsed(false);
+    } else if (datasetId) {
+      setPredictionSettings(defaultPredictionSettings());
+      setPredictionsCollapsed(false);
+      if (savedPredictions) {
+        pendingPredictionsRef.current = null;
+      }
+    }
+    setBoundPredictionDataset(datasetId);
+  }
 
   const activeDataset = useMemo(() => datasets.find((d) => d.id === datasetId), [datasets, datasetId]);
   const activeSavedView = useMemo(
@@ -196,6 +266,45 @@ export default function HomePage() {
     }),
     [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter, groupBy]
   );
+  const predictionFilter = useMemo(
+    () => buildPredictionFilter(predictionSettings, predictionRuns),
+    [
+      predictionRuns,
+      predictionSettings.activeRunId,
+      predictionSettings.visibleRunIds,
+      predictionSettings.scoreThreshold,
+      predictionSettings.iouThreshold,
+      predictionSettings.ignoredText,
+      predictionSettings.classes,
+      predictionSettings.minWidth,
+      predictionSettings.maxWidth,
+      predictionSettings.minHeight,
+      predictionSettings.maxHeight,
+      predictionSettings.metric,
+      predictionSettings.rankEnabled,
+      predictionSettings.percentile,
+      predictionSettings.worst,
+      predictionSettings.falseAlarms,
+      predictionSettings.compareRunId,
+      predictionSettings.scoreBin
+    ]
+  );
+  const predictionColors = useMemo(() => {
+    const colors: Record<string, string> = {};
+    predictionRuns.forEach((run, index) => {
+      colors[run.id] = PREDICTION_RUN_COLORS[index % PREDICTION_RUN_COLORS.length];
+    });
+    return colors;
+  }, [predictionRuns]);
+  const predictionClassNames = useMemo(() => {
+    const names = new Set<string>(Object.keys(objectStats?.class_distribution ?? {}));
+    for (const run of predictionSummary?.runs ?? []) {
+      for (const row of run.per_class) {
+        names.add(row.class_name);
+      }
+    }
+    return Array.from(names).sort((left, right) => left.localeCompare(right));
+  }, [objectStats, predictionSummary]);
   const isViewUpdating = loading;
   const hasActiveViewFilters =
     currentViewSpec.filters.length > 0 || currentViewSpec.group_by !== DEFAULT_GROUP_BY;
@@ -297,7 +406,6 @@ export default function HomePage() {
       setClassFilter(extractClassFilter(spec.filters));
       setBboxWidthRange(extractRangeFromFilters(spec.filters, "bbox_width", bboxWidthLimit));
       setBboxHeightRange(extractRangeFromFilters(spec.filters, "bbox_height", bboxHeightLimit));
-      setProjection([]);
       setEmbeddingSelection([]);
     },
     [bboxHeightLimit, bboxWidthLimit]
@@ -320,27 +428,37 @@ export default function HomePage() {
       return;
     }
     const timer = window.setTimeout(() => {
-      void api.saveSession({ dataset_id: datasetId, view: currentViewSpec }).catch(() => undefined);
+      void api.saveSession({
+        dataset_id: datasetId,
+        view: currentViewSpec,
+        predictions: predictionRuns.length > 0 ? sessionFromSettings(datasetId, predictionSettings) : null
+      }).catch(() => undefined);
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [currentViewSpec, datasetId, sessionReady]);
+  }, [currentViewSpec, datasetId, predictionRuns.length, predictionSettings, sessionReady]);
 
   const buildViewRequest = useCallback(
-    (spec: ViewSpec): ViewQueryRequest | ViewSpec => {
-      if (activeSavedView && areViewSpecsEqual(activeSavedView.spec, spec)) {
-        return {
-          saved_view_id: activeSavedView.id,
-          spec: {
-            filters: [],
-            group_by: null,
-            sort_by: null,
-            sort_desc: false,
-            page: spec.page,
-            page_size: spec.page_size
+    (spec: ViewSpec, filter: PredictionFilter | null): ViewQueryRequest | ViewSpec => {
+      const base = activeSavedView && areViewSpecsEqual(activeSavedView.spec, spec)
+        ? {
+            saved_view_id: activeSavedView.id,
+            spec: {
+              filters: [],
+              group_by: null,
+              sort_by: null,
+              sort_desc: false,
+              page: spec.page,
+              page_size: spec.page_size
+            }
           }
-        };
+        : spec;
+      if (!filter) {
+        return base;
       }
-      return spec;
+      if ("filters" in base) {
+        return { spec: base, prediction_filter: filter };
+      }
+      return { ...base, prediction_filter: filter };
     },
     [activeSavedView]
   );
@@ -355,10 +473,24 @@ export default function HomePage() {
     try {
       const result = await api.queryView(
         datasetId,
-        buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE })
+        buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter)
       );
+      const summary = predictionFilter
+        ? await api.predictionSummary(datasetId, {
+            run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
+            score_threshold: predictionFilter.score_threshold,
+            iou_threshold: predictionFilter.iou_threshold,
+            ignored_classes: predictionFilter.ignored_classes,
+            class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
+            class_names: predictionFilter.classes,
+            min_width: predictionFilter.min_width,
+            max_width: predictionFilter.max_width,
+            min_height: predictionFilter.min_height,
+            max_height: predictionFilter.max_height
+          })
+        : null;
       setView(result);
-      setProjection([]);
+      setPredictionSummary(summary);
       setEmbeddingSelection([]);
       setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
     } catch (e) {
@@ -366,7 +498,7 @@ export default function HomePage() {
     } finally {
       setLoading(false);
     }
-  }, [buildViewRequest, currentViewSpec, datasetId]);
+  }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter]);
 
   const loadMoreImages = useCallback(async () => {
     if (!datasetId || !view || loadingMore || view.images.length >= view.total) {
@@ -377,7 +509,7 @@ export default function HomePage() {
     try {
       const result = await api.queryView(
         datasetId,
-        buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE })
+        buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE }, predictionFilter)
       );
       galleryPageRef.current = nextPage;
       setView((current) => (current ? appendGalleryPage(current, result) : result));
@@ -386,7 +518,7 @@ export default function HomePage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [buildViewRequest, currentViewSpec, datasetId, loadingMore, view]);
+  }, [buildViewRequest, currentViewSpec, datasetId, loadingMore, predictionFilter, view]);
 
   useEffect(() => {
     if (datasetId) {
@@ -394,10 +526,11 @@ export default function HomePage() {
       setSavedViewsLoading(true);
       async function loadDatasetContext() {
         try {
-          const [nextImageStats, nextObjectStats, nextSavedViews] = await Promise.all([
+          const [nextImageStats, nextObjectStats, nextSavedViews, nextPredictionRuns] = await Promise.all([
             api.imageStats(datasetId),
             api.objectStats(datasetId),
-            api.listSavedViews(datasetId)
+            api.listSavedViews(datasetId),
+            api.listPredictionRuns(datasetId)
           ]);
           if (cancelled) {
             return;
@@ -405,6 +538,11 @@ export default function HomePage() {
           setImageStats(nextImageStats);
           setObjectStats(nextObjectStats);
           setSavedViews(nextSavedViews);
+          for (const run of nextPredictionRuns) {
+            seenPredictionRunIds.current.add(run.id);
+          }
+          predictionRunsReady.current = true;
+          setPredictionRuns(nextPredictionRuns);
         } catch (e) {
           if (!cancelled) {
             setMessage(String(e));
@@ -421,6 +559,67 @@ export default function HomePage() {
       };
     }
   }, [datasetId]);
+
+  useEffect(() => {
+    if (!datasetId) {
+      return;
+    }
+    let cancelled = false;
+    const refreshRuns = () => {
+      void api.listPredictionRuns(datasetId).then((runs) => {
+        if (cancelled) {
+          return;
+        }
+        setPredictionRuns((current) => {
+          const same = current.length === runs.length
+            && current.every((run, index) => run.id === runs[index]?.id && run.detection_count === runs[index]?.detection_count);
+          return same ? current : runs;
+        });
+      }).catch(() => undefined);
+    };
+    const timer = window.setInterval(refreshRuns, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [datasetId]);
+
+  useEffect(() => {
+    if (predictionRuns.length === 0) {
+      return;
+    }
+    const seen = seenPredictionRunIds.current;
+    const ready = predictionRunsReady.current;
+    const fresh = ready ? predictionRuns.filter((run) => !seen.has(run.id)) : [];
+    if (ready) {
+      for (const run of predictionRuns) {
+        seen.add(run.id);
+      }
+    }
+    setPredictionSettings((current) => {
+      const known = new Set(predictionRuns.map((run) => run.id));
+      const kept = current.visibleRunIds.filter((id) => known.has(id));
+      const added = fresh.map((run) => run.id).filter((id) => !kept.includes(id));
+      const visibleRunIds = kept.length > 0 || added.length > 0
+        ? [...kept, ...added]
+        : predictionRuns.map((run) => run.id);
+      const activeRunId = known.has(current.activeRunId)
+        ? current.activeRunId
+        : (added[added.length - 1] ?? predictionRuns[0].id);
+      const unchanged = activeRunId === current.activeRunId
+        && visibleRunIds.length === current.visibleRunIds.length
+        && visibleRunIds.every((id, index) => id === current.visibleRunIds[index]);
+      if (unchanged) {
+        return current;
+      }
+      return { ...current, activeRunId, visibleRunIds };
+    });
+    if (fresh.length > 0) {
+      setPredictionsCollapsed(false);
+      const names = fresh.map((run) => run.name).join(", ");
+      setMessage(`Imported predictions: ${names}`);
+    }
+  }, [predictionRuns]);
 
   useEffect(() => {
     if (!datasetId || !sessionReady) {
@@ -445,41 +644,144 @@ export default function HomePage() {
     }
   }, [activeSavedView, currentViewSpec, selectedSavedViewId]);
 
+  const refreshEmbeddingRuns = useCallback(async (activeDatasetId: string) => {
+    const requestId = ++embeddingListRequestRef.current;
+    const token = datasetTokenRef.current;
+    const runs = await api.listEmbeddingRuns(activeDatasetId);
+    if (requestId !== embeddingListRequestRef.current || token !== datasetTokenRef.current) {
+      return null;
+    }
+    const done = runs.filter((run) => run.status === "done");
+    setEmbeddingRuns(done);
+    return done;
+  }, []);
+
+  const showEmbeddingRun = useCallback(async (runId: string, options?: { quiet?: boolean }) => {
+    followLatestEmbeddingRef.current = false;
+    const requestId = ++embeddingRequestRef.current;
+    const token = datasetTokenRef.current;
+    activeEmbeddingRunIdRef.current = runId;
+    setActiveEmbeddingRunId(runId);
+    setEmbeddingSelection([]);
+    const cached = projectionCacheRef.current.get(runId);
+    if (cached) {
+      setEmbeddingLoadingRunId(null);
+      setProjection(cached);
+      if (!options?.quiet) {
+        setMessage(`Opened saved embedding (${cached.length.toLocaleString()} points)`);
+      }
+      return;
+    }
+    setProjection([]);
+    setEmbeddingLoadingRunId(runId);
+    if (!options?.quiet) {
+      setMessage("Loading saved embedding...");
+    }
+    try {
+      const projectionResult = await api.projection(runId);
+      projectionCacheRef.current.set(runId, projectionResult.points);
+      if (requestId !== embeddingRequestRef.current || token !== datasetTokenRef.current) {
+        return;
+      }
+      setProjection(projectionResult.points);
+      if (!options?.quiet) {
+        setMessage(
+          `Opened saved embedding (${projectionResult.points.length.toLocaleString()} points, ${Math.max(projectionResult.cluster_count, 1)} clusters)`
+        );
+      }
+    } catch (error) {
+      if (requestId === embeddingRequestRef.current && token === datasetTokenRef.current) {
+        setMessage(String(error));
+      }
+    } finally {
+      if (requestId === embeddingRequestRef.current) {
+        setEmbeddingLoadingRunId(null);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!datasetId) {
+      return;
+    }
+    let cancelled = false;
+    void refreshEmbeddingRuns(datasetId)
+      .then((done) => {
+        if (cancelled || !done || done.length === 0) {
+          return;
+        }
+        if (activeEmbeddingRunIdRef.current || followLatestEmbeddingRef.current) {
+          return;
+        }
+        void showEmbeddingRun(done[0].id, { quiet: true });
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setMessage(String(error));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [datasetId, refreshEmbeddingRuns, showEmbeddingRun]);
+
   useEffect(() => {
     if (!embeddingTaskId || !isEmbeddingsRunning) {
       return;
     }
+    if (embeddingTaskIdRef.current !== embeddingTaskId) {
+      return;
+    }
 
     const taskId = embeddingTaskId;
+    const token = datasetTokenRef.current;
+    const activeDatasetId = datasetId;
     let cancelled = false;
 
     async function pollTaskStatus() {
       try {
+        if (embeddingTaskIdRef.current !== taskId) {
+          return;
+        }
         const nextStatus = await api.taskStatus(taskId);
-        if (cancelled) {
+        if (cancelled || token !== datasetTokenRef.current || embeddingTaskIdRef.current !== taskId) {
           return;
         }
 
         const runId = extractRunId(nextStatus.result);
         if (nextStatus.state === "done" && runId) {
-          setMessage("Preparing embedding projection...");
+          const shouldShow = followLatestEmbeddingRef.current;
+          if (shouldShow) {
+            setMessage("Preparing embedding projection...");
+          }
           const projectionResult = await api.projection(runId);
-          if (cancelled) {
+          if (cancelled || token !== datasetTokenRef.current || embeddingTaskIdRef.current !== taskId) {
             return;
           }
-          setProjection(projectionResult.points);
-          setEmbeddingSelection([]);
+          projectionCacheRef.current.set(runId, projectionResult.points);
           setEmbeddingTaskStatus(nextStatus);
-          const imageCount = extractImageCount(nextStatus.result);
-          setMessage(`Embeddings ready${imageCount ? ` for ${imageCount} images` : ""} across ${Math.max(projectionResult.cluster_count, 1)} clusters`);
+          if (shouldShow && followLatestEmbeddingRef.current) {
+            embeddingRequestRef.current += 1;
+            activeEmbeddingRunIdRef.current = runId;
+            setActiveEmbeddingRunId(runId);
+            setEmbeddingSelection([]);
+            setProjection(projectionResult.points);
+            followLatestEmbeddingRef.current = false;
+            const imageCount = extractImageCount(nextStatus.result);
+            setMessage(
+              `Embeddings ready${imageCount ? ` for ${imageCount} images` : ""} across ${Math.max(projectionResult.cluster_count, 1)} clusters`
+            );
+          }
+          void refreshEmbeddingRuns(activeDatasetId).catch(() => undefined);
         } else if (nextStatus.state === "failed") {
+          followLatestEmbeddingRef.current = false;
           setEmbeddingTaskStatus(nextStatus);
           setMessage(nextStatus.message || "Embedding run failed");
         } else {
           setEmbeddingTaskStatus(nextStatus);
         }
       } catch (e) {
-        if (!cancelled) {
+        if (!cancelled && token === datasetTokenRef.current) {
           setMessage(String(e));
         }
       }
@@ -494,7 +796,7 @@ export default function HomePage() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [embeddingTaskId, isEmbeddingsRunning]);
+  }, [datasetId, embeddingTaskId, isEmbeddingsRunning, refreshEmbeddingRuns]);
 
   useEffect(() => {
     viewRef.current = view;
@@ -512,14 +814,29 @@ export default function HomePage() {
     let cancelled = false;
     void (async () => {
       try {
-        const result = await api.queryView(datasetId, {
-          filters: [{ field: "id", operator: "in", value: missing }],
-          group_by: null,
-          sort_by: null,
-          sort_desc: false,
-          page: 1,
-          page_size: missing.length
-        });
+        const result = await api.queryView(
+          datasetId,
+          predictionFilter
+            ? {
+                spec: {
+                  filters: [{ field: "id", operator: "in", value: missing }],
+                  group_by: null,
+                  sort_by: null,
+                  sort_desc: false,
+                  page: 1,
+                  page_size: missing.length
+                },
+                prediction_filter: predictionFilter
+              }
+            : {
+                filters: [{ field: "id", operator: "in", value: missing }],
+                group_by: null,
+                sort_by: null,
+                sort_desc: false,
+                page: 1,
+                page_size: missing.length
+              }
+        );
         if (!cancelled) {
           setView((current) => (current ? appendFocusedImages(current, result) : current));
         }
@@ -532,14 +849,147 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [datasetId, embeddingSelection]);
+  }, [datasetId, embeddingSelection, predictionFilter]);
+
+  async function loadPredictionFile() {
+    if (!datasetId || !predictionPath.trim()) {
+      return;
+    }
+    setPredictionBusy(true);
+    setPredictionTask(null);
+    try {
+      const task = await api.loadPredictionRunAsync(datasetId, predictionPath.trim(), predictionName.trim() || undefined);
+      setPredictionTask(task);
+    } catch (error) {
+      setMessage(String(error));
+      setPredictionBusy(false);
+    }
+  }
+
+  const predictionTaskId = predictionTask && (predictionTask.state === "queued" || predictionTask.state === "running")
+    ? predictionTask.task_id
+    : null;
+
+  useEffect(() => {
+    if (!predictionTaskId) {
+      return;
+    }
+    const taskId = predictionTaskId;
+    let cancelled = false;
+
+    async function pollPredictionTask() {
+      try {
+        const nextStatus = await api.taskStatus(taskId);
+        if (cancelled) {
+          return;
+        }
+        if (nextStatus.state === "done") {
+          const run = nextStatus.result as { id?: string; name?: string; detection_count?: number } | null;
+          if (run?.id) {
+            seenPredictionRunIds.current.add(run.id);
+          }
+          const nextRuns = datasetId ? await api.listPredictionRuns(datasetId) : [];
+          if (cancelled) {
+            return;
+          }
+          setPredictionRuns(nextRuns);
+          if (run?.id) {
+            setPredictionSettings((current) => ({
+              ...current,
+              activeRunId: run.id ?? current.activeRunId,
+              visibleRunIds: Array.from(new Set([...current.visibleRunIds, run.id as string]))
+            }));
+          }
+          setPredictionPath("");
+          setPredictionName("");
+          setPredictionsCollapsed(false);
+          setPredictionTask(null);
+          setPredictionBusy(false);
+          const count = run?.detection_count ?? 0;
+          setMessage(`Loaded ${count.toLocaleString()} predictions as ${run?.name ?? "run"}`);
+          return;
+        }
+        if (nextStatus.state === "failed") {
+          setPredictionTask(nextStatus);
+          setPredictionBusy(false);
+          setMessage(nextStatus.message || "Prediction import failed");
+          return;
+        }
+        setPredictionTask(nextStatus);
+      } catch (error) {
+        if (!cancelled) {
+          setPredictionBusy(false);
+          setMessage(String(error));
+        }
+      }
+    }
+
+    void pollPredictionTask();
+    const interval = window.setInterval(() => {
+      void pollPredictionTask();
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [datasetId, predictionTaskId]);
+
+  async function deletePrediction(runId: string) {
+    if (!datasetId) {
+      return;
+    }
+    setPredictionBusy(true);
+    try {
+      await api.deletePredictionRun(datasetId, runId);
+      setPredictionRuns(await api.listPredictionRuns(datasetId));
+      setMessage("Removed prediction run");
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setPredictionBusy(false);
+    }
+  }
+
+  async function embedFailureCrops() {
+    if (!datasetId || !predictionFilter) {
+      return;
+    }
+    followLatestEmbeddingRef.current = true;
+    setEmbeddingJob("crops");
+    setEmbeddingTaskStatus({
+      task_id: "",
+      state: "queued",
+      progress: 0,
+      message: "Selecting crops..."
+    });
+    setMessage("Starting crop embedding...");
+    try {
+      const task = await api.runEmbeddingsAsync({
+        dataset_id: datasetId,
+        model: { provider: "hf", model_id: "openai/clip-vit-base-patch32", mode: "crop", batch_size: 32 },
+        ...(activeSavedView ? { saved_view_id: activeSavedView.id } : { view: currentViewSpec }),
+        failure_crops: {
+          prediction_filter: predictionFilter,
+          outcomes: predictionSettings.failureOutcomes,
+          max_crops: predictionSettings.maxCrops
+        }
+      });
+      setEmbeddingTaskId(task.task_id);
+      setEmbeddingTaskStatus(task);
+      setMessage("Crop embedding queued...");
+    } catch (error) {
+      setEmbeddingJob(null);
+      setEmbeddingTaskStatus(null);
+      setMessage(String(error));
+    }
+  }
 
   async function runEmbeddings() {
     if (!datasetId) {
       return;
     }
-    setProjection([]);
-    setEmbeddingSelection([]);
+    followLatestEmbeddingRef.current = true;
+    setEmbeddingJob("view");
     setMessage("Starting embedding job...");
     try {
       const task = await api.runEmbeddingsAsync(buildEmbeddingRequest(datasetId, currentViewSpec, activeSavedView?.id ?? null));
@@ -659,7 +1109,6 @@ export default function HomePage() {
     setGroupBy(DEFAULT_GROUP_BY);
     setBboxWidthRange({ min: 0, max: bboxWidthLimit });
     setBboxHeightRange({ min: 0, max: bboxHeightLimit });
-    setProjection([]);
     setEmbeddingSelection([]);
     setMessage("");
   }, [bboxHeightLimit, bboxWidthLimit]);
@@ -676,6 +1125,72 @@ export default function HomePage() {
     },
     [applyViewSpec, savedViews]
   );
+
+  const showEmbeddingRunView = useCallback(
+    (run: RunRecord) => {
+      if (!run.view_spec) {
+        setMessage("This embedding has no stored view");
+        return;
+      }
+      const savedView = run.saved_view_id
+        ? savedViews.find((candidate) => candidate.id === run.saved_view_id) ?? null
+        : null;
+      setSelectedSavedViewId(savedView?.id ?? "");
+      applyViewSpec(run.view_spec);
+      setMessage(savedView ? `Showing saved view "${savedView.name}"` : "Showing the view used for this embedding");
+    },
+    [applyViewSpec, savedViews]
+  );
+
+  const renameEmbeddingRun = useCallback(async (runId: string, name: string) => {
+    try {
+      const updated = await api.renameEmbeddingRun(runId, name);
+      setEmbeddingRuns((current) => current.map((run) => (run.id === updated.id ? updated : run)));
+      const storedName = embeddingRunName(updated);
+      setMessage(storedName ? `Named embedding "${storedName}"` : "Cleared embedding name");
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }, []);
+
+  const deleteEmbeddingRun = useCallback(async (run: RunRecord) => {
+    const label = embeddingRunName(run) || formatEmbeddingRunCaption(run, savedViews);
+    if (!window.confirm(`Delete embedding "${label}"?`)) {
+      return;
+    }
+    try {
+      await api.deleteEmbeddingRun(run.id);
+      projectionCacheRef.current.delete(run.id);
+      setEmbeddingRuns((current) => current.filter((candidate) => candidate.id !== run.id));
+      if (activeEmbeddingRunIdRef.current === run.id) {
+        embeddingRequestRef.current += 1;
+        activeEmbeddingRunIdRef.current = null;
+        setActiveEmbeddingRunId(null);
+        setEmbeddingLoadingRunId(null);
+        setProjection([]);
+        setEmbeddingSelection([]);
+      }
+      setMessage(`Deleted embedding "${label}"`);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }, [savedViews]);
+
+  const activeEmbeddingRun = embeddingRuns.find((run) => run.id === activeEmbeddingRunId) ?? null;
+  const actionsSummary =
+    embeddingRuns.length > 0
+      ? `${embeddingRuns.length} saved embedding${embeddingRuns.length === 1 ? "" : "s"}${
+          activeEmbeddingRun
+            ? ` · ${embeddingRunName(activeEmbeddingRun) || embeddingRunKind(activeEmbeddingRun)} open`
+            : ""
+        }`
+      : view
+        ? embeddingSelection.length > 0
+          ? `${embeddingSelection.length} images focused inside current view`
+          : isViewUpdating
+            ? "Updating server-backed view..."
+            : `${view.total} images / ${view.total_annotations} annotations in view`
+        : "Live sync every 5s";
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-[1920px] flex-col px-4 py-6 sm:px-6 xl:px-8">
@@ -721,6 +1236,15 @@ export default function HomePage() {
                   <CompactStatRow
                     label="View"
                     value={activeSavedView ? activeSavedView.name : hasActiveViewFilters ? "Custom filtered view" : "Full dataset view"}
+                  />
+                  <CompactStatRow
+                    label="Embedding"
+                    value={
+                      activeEmbeddingRun
+                        ? embeddingRunName(activeEmbeddingRun) || formatEmbeddingRunCaption(activeEmbeddingRun, savedViews)
+                        : "None"
+                    }
+                    accentClassName="text-cyan-200"
                   />
                   <CompactStatRow label="Status" value={currentViewStatusLabel} accentClassName="text-emerald-200" />
                 </dl>
@@ -1032,24 +1556,65 @@ export default function HomePage() {
             <button
               type="button"
               className="collapse-toggle"
+              onClick={() => setPredictionsCollapsed((current) => !current)}
+            >
+              <div className="min-w-0 flex-1">
+                <h2 className="panel-title text-sm font-semibold">Predictions</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  {predictionRuns.length > 0
+                    ? `${predictionRuns.length} run${predictionRuns.length === 1 ? "" : "s"} loaded`
+                    : "Compare detection runs against the loaded ground truth."}
+                </p>
+              </div>
+              <ChevronButton collapsed={predictionsCollapsed} />
+            </button>
+            {!predictionsCollapsed ? (
+              <PredictionPanel
+                runs={predictionRuns}
+                settings={predictionSettings}
+                classNames={predictionClassNames}
+                widthLimit={bboxWidthLimit}
+                heightLimit={bboxHeightLimit}
+                path={predictionPath}
+                datasetPath={activeDataset?.source_uri ?? ""}
+                name={predictionName}
+                busy={predictionBusy}
+                loadTask={predictionTask}
+                onPathChange={setPredictionPath}
+                onNameChange={setPredictionName}
+                onLoad={() => void loadPredictionFile()}
+                onSettingsChange={setPredictionSettings}
+                onDelete={(runId) => void deletePrediction(runId)}
+                onEmbed={() => void embedFailureCrops()}
+                embedTask={embeddingJob === "crops" ? embeddingTaskStatus : null}
+              />
+            ) : null}
+          </section>
+
+          <section className="card p-4">
+            <button
+              type="button"
+              className="collapse-toggle"
               onClick={() => setActionsCollapsed((current) => !current)}
             >
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Actions</h2>
-                <p className="mt-1 text-sm text-slate-400">
-                  {view
-                    ? embeddingSelection.length > 0
-                      ? `${embeddingSelection.length} images focused inside current view`
-                      : isViewUpdating
-                        ? "Updating server-backed view..."
-                        : `${view.total} images / ${view.total_annotations} annotations in view`
-                    : "Live sync every 5s"}
-                </p>
+                <p className="mt-1 text-sm text-slate-400">{actionsSummary}</p>
               </div>
               <ChevronButton collapsed={actionsCollapsed} />
             </button>
             {!actionsCollapsed ? (
               <>
+                <EmbeddingRunSelect
+                  runs={embeddingRuns}
+                  savedViews={savedViews}
+                  activeRunId={activeEmbeddingRunId}
+                  loadingRunId={embeddingLoadingRunId}
+                  onOpen={(runId) => void showEmbeddingRun(runId)}
+                  onShowView={showEmbeddingRunView}
+                  onRename={(runId, name) => void renameEmbeddingRun(runId, name)}
+                  onDelete={(run) => void deleteEmbeddingRun(run)}
+                />
                 <div className="mt-4 flex flex-col gap-2">
                   <button
                     className="action-button-secondary px-3 py-2 text-sm font-medium disabled:opacity-50"
@@ -1062,7 +1627,7 @@ export default function HomePage() {
                     Export Current View (COCO)
                   </button>
                 </div>
-                {embeddingTaskStatus ? (
+                {embeddingTaskStatus && embeddingTaskStatus.state !== "done" ? (
                   <EmbeddingTaskProgress
                     state={embeddingTaskStatus.state}
                     progress={embeddingTaskStatus.progress}
@@ -1091,6 +1656,16 @@ export default function HomePage() {
               showImageMetrics={false}
             />
           </section>
+          {predictionSummary && predictionSettings.activeRunId ? (
+            <PredictionCharts
+              summary={predictionSummary}
+              colors={predictionColors}
+              activeRunId={predictionSettings.activeRunId}
+              onClassSelect={(className) => setPredictionSettings((current) => ({ ...current, classes: [className] }))}
+              onScoreSelect={(score) => setPredictionSettings((current) => ({ ...current, scoreThreshold: score }))}
+              onBinSelect={(scoreBin) => setPredictionSettings((current) => ({ ...current, scoreBin }))}
+            />
+          ) : null}
           <section>
             {projection.length > 0 ? (
               <EmbeddingMap
@@ -1098,7 +1673,10 @@ export default function HomePage() {
                 images={view?.images ?? []}
                 selectedEntityIds={embeddingSelection}
                 onSelectionChange={setEmbeddingSelection}
+                caption={activeEmbeddingRun ? formatEmbeddingRunCaption(activeEmbeddingRun, savedViews) : null}
               />
+            ) : embeddingLoadingRunId ? (
+              <div className="card p-4 text-sm text-slate-400">Loading saved embedding...</div>
             ) : null}
           </section>
 
@@ -1109,6 +1687,12 @@ export default function HomePage() {
               density={density}
               loadingMore={loadingMore}
               onLoadMore={() => void loadMoreImages()}
+              showGroundTruth={predictionSettings.showGroundTruth}
+              showPredictions={predictionSettings.showPredictions}
+              colorByError={predictionSettings.colorByError}
+              showScores={predictionSettings.showScores}
+              activeRunId={predictionSettings.activeRunId}
+              runColors={predictionColors}
             />
           </section>
         </div>
@@ -1299,6 +1883,222 @@ function CompactStatRow({
       <dd className={`text-sm font-medium ${accentClassName}`}>{value}</dd>
     </div>
   );
+}
+
+function EmbeddingRunSelect({
+  runs,
+  savedViews,
+  activeRunId,
+  loadingRunId,
+  onOpen,
+  onShowView,
+  onRename,
+  onDelete
+}: {
+  runs: RunRecord[];
+  savedViews: SavedView[];
+  activeRunId: string | null;
+  loadingRunId: string | null;
+  onOpen: (runId: string) => void;
+  onShowView: (run: RunRecord) => void;
+  onRename: (runId: string, name: string) => void;
+  onDelete: (run: RunRecord) => void;
+}) {
+  const activeRun = runs.find((run) => run.id === activeRunId) ?? null;
+  const storedName = activeRun ? embeddingRunName(activeRun) : "";
+  const [nameDraft, setNameDraft] = useState(storedName);
+  const [draftRunId, setDraftRunId] = useState(activeRunId);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  if (draftRunId !== activeRunId) {
+    setDraftRunId(activeRunId);
+    setNameDraft(storedName);
+  }
+  if (menuOpen && runs.length === 0) {
+    setMenuOpen(false);
+  }
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    function closeOnOutside(event: MouseEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    listRef.current?.scrollIntoView({ block: "nearest" });
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menuOpen]);
+  const trimmedDraft = nameDraft.trim();
+  const nameIsCurrent = trimmedDraft === storedName;
+  function saveName() {
+    if (!activeRun || nameIsCurrent) {
+      return;
+    }
+    setNameDraft(trimmedDraft);
+    onRename(activeRun.id, trimmedDraft);
+  }
+  const menuLabel = activeRun
+    ? formatEmbeddingRunCaption(activeRun, savedViews)
+    : runs.length === 0
+      ? "No saved embeddings"
+      : "Choose a saved embedding";
+  return (
+    <div className="mt-4 space-y-2">
+      <div className="text-xs text-slate-400" ref={menuRef}>
+        Load embeddings
+        <div className="mt-1">
+          <button
+            type="button"
+            className="input-surface flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm disabled:opacity-50"
+            disabled={runs.length === 0 || loadingRunId !== null}
+            aria-expanded={menuOpen}
+            aria-haspopup="listbox"
+            onClick={() => setMenuOpen((current) => !current)}
+          >
+            <span className="min-w-0 truncate">{menuLabel}</span>
+            <span aria-hidden="true" className="shrink-0 text-slate-500">
+              ▾
+            </span>
+          </button>
+          {menuOpen ? (
+            <div
+              ref={listRef}
+              role="listbox"
+              className="mt-1 max-h-72 w-full overflow-auto rounded-xl border border-slate-700 bg-slate-950 py-1 shadow-xl"
+            >
+              {runs.map((run) => {
+                const caption = formatEmbeddingRunCaption(run, savedViews);
+                const selected = run.id === activeRunId;
+                return (
+                  <div key={run.id} role="option" aria-selected={selected} className="flex items-stretch">
+                    <button
+                      type="button"
+                      className={`min-w-0 flex-1 px-3 py-2 text-left text-sm hover:bg-slate-800 ${
+                        selected ? "text-cyan-200" : "text-slate-200"
+                      }`}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpen(run.id);
+                      }}
+                    >
+                      <span className="block truncate">
+                        {caption}
+                        {run.id === loadingRunId ? " · Loading..." : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="shrink-0 px-3 text-base font-semibold leading-none text-red-500 hover:bg-red-950/50 hover:text-red-400"
+                      aria-label={`Delete ${caption}`}
+                      onClick={() => onDelete(run)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {activeRun ? (
+        <div className="flex gap-2">
+          <input
+            className="input-surface min-w-0 flex-1 px-3 py-2 text-sm"
+            placeholder="Optional name"
+            value={nameDraft}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                saveName();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="action-button-secondary shrink-0 px-3 py-2 text-sm font-medium disabled:opacity-50"
+            disabled={nameIsCurrent}
+            onClick={saveName}
+          >
+            Save view as
+          </button>
+        </div>
+      ) : null}
+      {activeRun?.view_spec ? (
+        <button type="button" className="text-xs text-cyan-200" onClick={() => onShowView(activeRun)}>
+          Show this view
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function embeddingRunName(run: RunRecord): string {
+  const value = run.config.name;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function embeddingRunKind(run: RunRecord): string {
+  if (run.config.failure_crops === true || run.config.mode === "crop") {
+    return "Failure crops";
+  }
+  return "View embeddings";
+}
+
+function embeddingRunCount(run: RunRecord): string {
+  const crops = run.config.crop_count;
+  const images = run.config.image_count;
+  if ((run.config.failure_crops === true || run.config.mode === "crop") && typeof crops === "number") {
+    return `${crops.toLocaleString()} crops`;
+  }
+  if (typeof images === "number") {
+    return `${images.toLocaleString()} images`;
+  }
+  return "";
+}
+
+function embeddingRunViewLabel(run: RunRecord, savedViews: SavedView[]): string {
+  if (run.saved_view_id) {
+    const savedView = savedViews.find((candidate) => candidate.id === run.saved_view_id);
+    if (savedView) {
+      return savedView.name;
+    }
+  }
+  const filters = run.view_spec?.filters ?? [];
+  const groupBy = run.view_spec?.group_by;
+  if (filters.length === 0 && (!groupBy || groupBy === DEFAULT_GROUP_BY)) {
+    return "Full dataset";
+  }
+  return "Custom view";
+}
+
+function formatEmbeddingRunCaption(run: RunRecord, savedViews: SavedView[]): string {
+  const count = embeddingRunCount(run);
+  const detail = [embeddingRunKind(run), embeddingRunViewLabel(run, savedViews), formatEmbeddingRunTime(run.created_at), count]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+  const name = embeddingRunName(run);
+  return name ? `${name} · ${detail}` : detail;
+}
+
+function formatEmbeddingRunTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function EmbeddingTaskProgress({
@@ -1656,6 +2456,12 @@ function appendGalleryPage(current: ViewResult, next: ViewResult): ViewResult {
     images: current.images.concat(next.images.filter((image) => !imageIds.has(image.id))),
     annotations: current.annotations.concat(
       next.annotations.filter((annotation) => !annotationIds.has(annotation.id))
+    ),
+    predictions: (current.predictions ?? []).concat(
+      (next.predictions ?? []).filter((box) => !(current.predictions ?? []).some((existing) => existing.run_id === box.run_id && existing.id === box.id && existing.image_id === box.image_id))
+    ),
+    gt_matches: (current.gt_matches ?? []).concat(
+      (next.gt_matches ?? []).filter((match) => !(current.gt_matches ?? []).some((existing) => existing.annotation_id === match.annotation_id))
     )
   };
 }
@@ -1671,7 +2477,13 @@ function appendFocusedImages(current: ViewResult, next: ViewResult): ViewResult 
   return {
     ...current,
     images: current.images.concat(images),
-    annotations: current.annotations.concat(annotations)
+    annotations: current.annotations.concat(annotations),
+    predictions: (current.predictions ?? []).concat(
+      (next.predictions ?? []).filter((box) => imageIds.has(box.image_id) === false && images.some((image) => image.id === box.image_id))
+    ),
+    gt_matches: (current.gt_matches ?? []).concat(
+      (next.gt_matches ?? []).filter((match) => images.some((image) => image.id === match.image_id))
+    )
   };
 }
 
@@ -1846,6 +2658,91 @@ function filterViewToImageIds(view: ViewResult | null, imageIds: Set<number>): V
     class_distribution: classDistribution,
     groups,
     images,
-    annotations
+    annotations,
+    predictions: (view.predictions ?? []).filter((box) => imageIds.has(box.image_id)),
+    gt_matches: (view.gt_matches ?? []).filter((match) => imageIds.has(match.image_id))
+  };
+}
+
+function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun[]): PredictionFilter | null {
+  if (!settings.activeRunId || !runs.some((run) => run.id === settings.activeRunId)) {
+    return null;
+  }
+  return {
+    active_run_id: settings.activeRunId,
+    visible_run_ids: settings.visibleRunIds.length > 0 ? settings.visibleRunIds : runs.map((run) => run.id),
+    score_threshold: settings.scoreThreshold,
+    iou_threshold: settings.iouThreshold,
+    ignored_classes: settings.ignoredText.split(",").map((value) => value.trim()).filter(Boolean),
+    classes: settings.classes,
+    max_side: null,
+    min_width: settings.minWidth,
+    max_width: settings.maxWidth,
+    min_height: settings.minHeight,
+    max_height: settings.maxHeight,
+    metric: settings.metric,
+    percentile: settings.rankEnabled ? settings.percentile : null,
+    worst: settings.worst,
+    false_alarms: settings.falseAlarms,
+    compare_run_id: settings.compareRunId || null,
+    score_bin: settings.scoreBin
+  };
+}
+
+function settingsFromSession(session: PredictionSession): PredictionSettings {
+  return {
+    ...defaultPredictionSettings(),
+    activeRunId: session.active_run_id ?? "",
+    visibleRunIds: session.visible_run_ids ?? [],
+    scoreThreshold: session.score_threshold,
+    iouThreshold: session.iou_threshold,
+    ignoredText: (session.ignored_classes ?? ["ignore", "delete_label"]).join(", "),
+    classes: session.classes ?? [],
+    minWidth: session.min_width ?? null,
+    maxWidth: session.max_width ?? session.max_side ?? null,
+    minHeight: session.min_height ?? null,
+    maxHeight: session.max_height ?? session.max_side ?? null,
+    metric: session.metric,
+    rankEnabled: session.percentile != null,
+    percentile: session.percentile ?? 10,
+    worst: session.worst,
+    falseAlarms: session.false_alarms,
+    compareRunId: session.compare_run_id ?? "",
+    scoreBin: session.score_bin,
+    showGroundTruth: session.show_ground_truth,
+    showPredictions: session.show_predictions,
+    colorByError: session.color_by_error,
+    showScores: session.show_scores,
+    failureOutcomes: session.failure_outcomes ?? ["background", "fn"],
+    maxCrops: session.max_crops ?? 2000
+  };
+}
+
+function sessionFromSettings(datasetId: string, settings: PredictionSettings): PredictionSession {
+  return {
+    dataset_id: datasetId,
+    active_run_id: settings.activeRunId || null,
+    visible_run_ids: settings.visibleRunIds,
+    score_threshold: settings.scoreThreshold,
+    iou_threshold: settings.iouThreshold,
+    ignored_classes: settings.ignoredText.split(",").map((value) => value.trim()).filter(Boolean),
+    classes: settings.classes,
+    max_side: null,
+    min_width: settings.minWidth,
+    max_width: settings.maxWidth,
+    min_height: settings.minHeight,
+    max_height: settings.maxHeight,
+    metric: settings.metric,
+    percentile: settings.rankEnabled ? settings.percentile : null,
+    worst: settings.worst,
+    false_alarms: settings.falseAlarms,
+    compare_run_id: settings.compareRunId || null,
+    score_bin: settings.scoreBin,
+    show_ground_truth: settings.showGroundTruth,
+    show_predictions: settings.showPredictions,
+    color_by_error: settings.colorByError,
+    show_scores: settings.showScores,
+    failure_outcomes: settings.failureOutcomes,
+    max_crops: settings.maxCrops
   };
 }

@@ -57,6 +57,12 @@ class DataLensClient:
             response.raise_for_status()
             return response.json()
 
+    def _put(self, path: str, payload: dict[str, Any]) -> Any:
+        with self._client() as client:
+            response = client.put(f"{self.api_base}{path}", json=payload)
+            response.raise_for_status()
+            return response.json()
+
     def _ensure_local(self):
         if self._store is None:
             from app.core.workspace import resolve_workspace
@@ -95,6 +101,39 @@ class DataLensClient:
             dataset = dataset_service.create(DatasetCreateRequest.model_validate(payload))
             return dataset.model_dump(mode="json")
         return self._post("/datasets", payload)
+
+    def get_session(self) -> dict[str, Any]:
+        if self._mode == "local":
+            self._ensure_local()
+            from app.core.workspace import read_session
+            from app.models.schemas import SessionState
+
+            payload = read_session(self._store.data_root)
+            return SessionState.model_validate(payload).model_dump(mode="json")
+        return self._get("/session")
+
+    def save_session(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._mode == "local":
+            self._ensure_local()
+            from app.core.workspace import write_session
+            from app.models.schemas import SessionState
+
+            state = SessionState.model_validate(payload)
+            stored = state.model_dump(mode="json")
+            write_session(self._store.data_root, stored)
+            return stored
+        return self._put("/session", payload)
+
+    def load_predictions(self, dataset_id: str, path: str, name: str | None = None) -> dict[str, Any]:
+        payload = {"path": path, "name": name}
+        if self._mode == "local":
+            self._ensure_local()
+            from app.models.schemas import PredictionLoadRequest
+            from app.services.prediction_service import prediction_service
+
+            run = prediction_service.load(dataset_id, PredictionLoadRequest.model_validate(payload))
+            return run.model_dump(mode="json")
+        return self._post(f"/datasets/{dataset_id}/predictions", payload)
 
     def create_dataset_async(
         self,
@@ -141,11 +180,18 @@ class DataLensClient:
             if any(key in payload for key in ("filters", "group_by", "page", "page_size")):
                 spec = ViewSpec.model_validate(payload)
                 saved_view_id = None
+                prediction_filter = None
             else:
                 parsed = ViewQueryRequest.model_validate(payload)
                 spec = parsed.spec
                 saved_view_id = parsed.saved_view_id
-            return view_service.query(dataset_id, spec, saved_view_id=saved_view_id).model_dump(mode="json")
+                prediction_filter = parsed.prediction_filter
+            return view_service.query(
+                dataset_id,
+                spec,
+                saved_view_id=saved_view_id,
+                prediction_filter=prediction_filter
+            ).model_dump(mode="json")
         return self._post(f"/views/{dataset_id}/query", payload)
 
     def run_embeddings(self, payload: dict[str, Any]) -> dict[str, Any]:

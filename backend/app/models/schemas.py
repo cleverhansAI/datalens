@@ -63,14 +63,57 @@ class ViewSpec(BaseModel):
     page_size: int = 50
 
 
+class PredictionFilter(BaseModel):
+    active_run_id: str
+    visible_run_ids: list[str] = Field(default_factory=list)
+    score_threshold: float = 0.3
+    iou_threshold: float = 0.5
+    ignored_classes: list[str] = Field(default_factory=lambda: ["ignore", "delete_label"])
+    classes: list[str] = Field(default_factory=list)
+    max_side: float | None = None
+    min_width: float | None = None
+    max_width: float | None = None
+    min_height: float | None = None
+    max_height: float | None = None
+    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1"] = "miss_rate"
+    percentile: float | None = None
+    worst: bool = True
+    false_alarms: bool = False
+    compare_run_id: str | None = None
+    score_bin: int | None = None
+
+
 class ViewQueryRequest(BaseModel):
     spec: ViewSpec | None = None
     saved_view_id: str | None = None
+    prediction_filter: PredictionFilter | None = None
 
 
 class GroupCount(BaseModel):
     key: str
     count: int
+
+
+class PredictionBoxRecord(BaseModel):
+    id: int
+    run_id: str
+    run_name: str
+    image_id: int
+    class_id: int
+    class_name: str
+    bbox_xywh: tuple[float, float, float, float]
+    score: float
+    outcome: str
+    iou: float
+    matched_gt_id: int | None = None
+
+
+class GtMatchRecord(BaseModel):
+    annotation_id: int
+    image_id: int
+    outcome: str
+    iou: float
+    matched_prediction_id: int | None = None
 
 
 class ViewResult(BaseModel):
@@ -83,6 +126,8 @@ class ViewResult(BaseModel):
     avg_aspect_ratio: float = 0
     images: list[ImageRecord] = Field(default_factory=list)
     annotations: list[AnnotationRecord] = Field(default_factory=list)
+    predictions: list[PredictionBoxRecord] = Field(default_factory=list)
+    gt_matches: list[GtMatchRecord] = Field(default_factory=list)
 
 
 class SavedView(BaseModel):
@@ -119,6 +164,11 @@ class EmbeddingRunRequest(BaseModel):
     model: EmbeddingModelSpec
     view: ViewSpec | None = None
     saved_view_id: str | None = None
+    failure_crops: FailureCropSpec | None = None
+
+
+class EmbeddingRenameRequest(BaseModel):
+    name: str = ""
 
 
 class ExportViewRequest(BaseModel):
@@ -151,6 +201,148 @@ class TaskStatus(BaseModel):
     result: dict[str, Any] | None = None
 
 
+class PredictionRun(BaseModel):
+    id: str
+    dataset_id: str
+    name: str
+    source_path: str
+    created_at: datetime
+    detection_count: int = 0
+    unknown_image_count: int = 0
+    score_min: float = 0
+    score_max: float = 0
+
+
+class PredictionLoadRequest(BaseModel):
+    path: str
+    name: str | None = None
+
+
+class PRPointRecord(BaseModel):
+    score: float
+    precision: float
+    recall: float
+
+
+class CalibrationBinRecord(BaseModel):
+    index: int
+    low: float
+    high: float
+    count: int
+    mean_score: float | None = None
+    precision: float | None = None
+
+
+class ClassMetricRecord(BaseModel):
+    class_name: str
+    precision: float
+    recall: float
+    f1: float
+    tp: int
+    fp: int
+    fn: int
+    ap50: float | None = None
+    ap50_95: float | None = None
+
+
+class SizeBinRecord(BaseModel):
+    label: str
+    low: float
+    high: float | None = None
+    gt_count: int
+    matched: int
+    recall: float | None = None
+
+
+class ConfusionCellRecord(BaseModel):
+    gt_class: str
+    pred_class: str
+    count: int
+
+
+class RunMetricRecord(BaseModel):
+    run_id: str
+    run_name: str
+    detection_count: int
+    unknown_image_count: int
+    score_min: float
+    score_max: float
+    precision: float
+    recall: float
+    f1: float
+    tp: int
+    fp: int
+    fn: int
+    ap50: float | None = None
+    ap50_95: float | None = None
+    per_class: list[ClassMetricRecord] = Field(default_factory=list)
+    pr_curve: list[PRPointRecord] = Field(default_factory=list)
+    calibration: list[CalibrationBinRecord] = Field(default_factory=list)
+    ece: float | None = None
+    size_bins: list[SizeBinRecord] = Field(default_factory=list)
+    confusion: list[ConfusionCellRecord] = Field(default_factory=list)
+
+
+class PredictionSummaryRequest(BaseModel):
+    run_ids: list[str] = Field(default_factory=list)
+    score_threshold: float = 0.3
+    iou_threshold: float = 0.5
+    ignored_classes: list[str] = Field(default_factory=lambda: ["ignore", "delete_label"])
+    class_name: str | None = None
+    class_names: list[str] = Field(default_factory=list)
+    min_width: float | None = None
+    max_width: float | None = None
+    min_height: float | None = None
+    max_height: float | None = None
+
+
+class PredictionSummary(BaseModel):
+    runs: list[RunMetricRecord] = Field(default_factory=list)
+    score_threshold: float
+    iou_threshold: float
+    class_name: str | None = None
+    class_names: list[str] = Field(default_factory=list)
+    min_width: float | None = None
+    max_width: float | None = None
+    min_height: float | None = None
+    max_height: float | None = None
+    note: str = ""
+
+
+class FailureCropSpec(BaseModel):
+    prediction_filter: PredictionFilter
+    outcomes: list[str] = Field(default_factory=lambda: ["background", "fn"])
+    max_crops: int = 2000
+
+
+class PredictionSessionState(BaseModel):
+    dataset_id: str
+    active_run_id: str | None = None
+    visible_run_ids: list[str] = Field(default_factory=list)
+    score_threshold: float = 0.3
+    iou_threshold: float = 0.5
+    ignored_classes: list[str] = Field(default_factory=lambda: ["ignore", "delete_label"])
+    classes: list[str] = Field(default_factory=list)
+    max_side: float | None = None
+    min_width: float | None = None
+    max_width: float | None = None
+    min_height: float | None = None
+    max_height: float | None = None
+    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1"] = "miss_rate"
+    percentile: float | None = None
+    worst: bool = True
+    false_alarms: bool = False
+    compare_run_id: str | None = None
+    score_bin: int | None = None
+    show_ground_truth: bool = True
+    show_predictions: bool = True
+    color_by_error: bool = False
+    show_scores: bool = True
+    failure_outcomes: list[str] = Field(default_factory=lambda: ["background", "fn"])
+    max_crops: int = 2000
+
+
 class SessionState(BaseModel):
     dataset_id: str | None = None
     view: ViewSpec | None = None
+    predictions: PredictionSessionState | None = None

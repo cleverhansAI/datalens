@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -137,14 +138,18 @@ def read_session(data_root: Path) -> dict[str, object]:
         return {"dataset_id": None, "view": None}
     if not isinstance(payload, dict):
         return {"dataset_id": None, "view": None}
-    return {"dataset_id": payload.get("dataset_id"), "view": payload.get("view")}
+    return {
+        "dataset_id": payload.get("dataset_id"),
+        "view": payload.get("view"),
+        "predictions": payload.get("predictions")
+    }
 
 
 def write_session(data_root: Path, payload: dict[str, object]) -> None:
     data_root.mkdir(parents=True, exist_ok=True)
     _write_json(
         data_root / "session.json",
-        {"dataset_id": payload.get("dataset_id"), "view": payload.get("view")}
+        {"dataset_id": payload.get("dataset_id"), "view": payload.get("view"), "predictions": payload.get("predictions")}
     )
 
 
@@ -204,6 +209,12 @@ def _now_iso() -> str:
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2))
+        temporary.replace(path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise

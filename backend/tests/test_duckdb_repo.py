@@ -158,3 +158,19 @@ def test_list_image_targets_applies_filters_and_ignores_paging(tmp_path: Path) -
 
     assert targets == [(3, "/data/c.jpg")]
     assert repo.image_file_paths(dataset.id)[3] == "/data/c.jpg"
+
+
+def test_prediction_insert_reports_every_batch(tmp_path: Path) -> None:
+    repo = DuckDBRepository(str(tmp_path / "predictions.duckdb"))
+    dataset = repo.create_dataset(name="demo", source_uri="demo.json", images=[], annotations=[])
+    repo._prediction_insert_batch = 2
+    rows = [
+        (index, 1, 1, "boat", 0.0, 0.0, 4.0, 4.0, 0.5)
+        for index in range(1, 7)
+    ]
+    seen: list[tuple[int, int]] = []
+    repo._insert_prediction_rows(dataset.id, "run-1", rows, lambda done, total: seen.append((done, total)))
+    assert seen == [(0, 6), (2, 6), (4, 6), (6, 6)]
+    stored = repo._conn.execute("SELECT COUNT(*) FROM predictions").fetchone()
+    assert stored == (6,)
+    repo.close()

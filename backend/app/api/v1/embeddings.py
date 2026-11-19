@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 
-from app.models.schemas import EmbeddingRunRequest
+from app.models.schemas import EmbeddingRenameRequest, EmbeddingRunRequest
 from app.services.embedding_service import embedding_service
 from app.services.task_service import task_service
 
@@ -32,6 +32,23 @@ def run_embeddings_async(request: EmbeddingRunRequest):
 @router.get("/{dataset_id}/runs")
 def list_embedding_runs(dataset_id: str):
     return embedding_service.list_runs(dataset_id)
+
+
+@router.patch("/{run_id}")
+def rename_embedding_run(run_id: str, request: EmbeddingRenameRequest):
+    try:
+        return embedding_service.rename(run_id, request.name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/{run_id}")
+def delete_embedding_run(run_id: str):
+    try:
+        embedding_service.delete(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 @router.get("/projection/{run_id}")

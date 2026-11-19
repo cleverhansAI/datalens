@@ -1,6 +1,7 @@
 export type Dataset = {
   id: string;
   name: string;
+  source_uri?: string;
   image_count: number;
   annotation_count: number;
 };
@@ -23,6 +24,29 @@ export type ViewSpec = {
 export type ViewQueryRequest = {
   spec?: ViewSpec | null;
   saved_view_id?: string | null;
+  prediction_filter?: PredictionFilter | null;
+};
+
+export type PredictionBox = {
+  id: number;
+  run_id: string;
+  run_name: string;
+  image_id: number;
+  class_id: number;
+  class_name: string;
+  bbox_xywh: [number, number, number, number];
+  score: number;
+  outcome: string;
+  iou: number;
+  matched_gt_id?: number | null;
+};
+
+export type GtMatch = {
+  annotation_id: number;
+  image_id: number;
+  outcome: string;
+  iou: number;
+  matched_prediction_id?: number | null;
 };
 
 export type ViewResult = {
@@ -50,6 +74,129 @@ export type ViewResult = {
     area: number;
     aspect_ratio: number;
   }[];
+  predictions?: PredictionBox[];
+  gt_matches?: GtMatch[];
+};
+
+export type PredictionRun = {
+  id: string;
+  dataset_id: string;
+  name: string;
+  source_path: string;
+  created_at: string;
+  detection_count: number;
+  unknown_image_count: number;
+  score_min: number;
+  score_max: number;
+};
+
+export type PredictionFilter = {
+  active_run_id: string;
+  visible_run_ids: string[];
+  score_threshold: number;
+  iou_threshold: number;
+  ignored_classes: string[];
+  classes: string[];
+  max_side: number | null;
+  min_width: number | null;
+  max_width: number | null;
+  min_height: number | null;
+  max_height: number | null;
+  metric: "miss_rate" | "mean_iou" | "fp_count" | "f1";
+  percentile: number | null;
+  worst: boolean;
+  false_alarms: boolean;
+  compare_run_id: string | null;
+  score_bin: number | null;
+};
+
+export type ClassMetric = {
+  class_name: string;
+  precision: number;
+  recall: number;
+  f1: number;
+  tp: number;
+  fp: number;
+  fn: number;
+  ap50: number | null;
+  ap50_95: number | null;
+};
+
+export type RunMetrics = {
+  run_id: string;
+  run_name: string;
+  detection_count: number;
+  unknown_image_count: number;
+  score_min: number;
+  score_max: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  tp: number;
+  fp: number;
+  fn: number;
+  ap50: number | null;
+  ap50_95: number | null;
+  per_class: ClassMetric[];
+  pr_curve: { score: number; precision: number; recall: number }[];
+  calibration: {
+    index: number;
+    low: number;
+    high: number;
+    count: number;
+    mean_score: number | null;
+    precision: number | null;
+  }[];
+  ece: number | null;
+  size_bins: {
+    label: string;
+    low: number;
+    high: number | null;
+    gt_count: number;
+    matched: number;
+    recall: number | null;
+  }[];
+  confusion: { gt_class: string; pred_class: string; count: number }[];
+};
+
+export type PredictionSummary = {
+  runs: RunMetrics[];
+  score_threshold: number;
+  iou_threshold: number;
+  class_name: string | null;
+  class_names?: string[];
+  min_width: number | null;
+  max_width: number | null;
+  min_height: number | null;
+  max_height: number | null;
+  note: string;
+};
+
+export type PredictionSession = {
+  dataset_id: string;
+  active_run_id: string | null;
+  visible_run_ids: string[];
+  score_threshold: number;
+  iou_threshold: number;
+  ignored_classes: string[];
+  classes: string[];
+  max_side: number | null;
+  min_width?: number | null;
+  max_width?: number | null;
+  min_height?: number | null;
+  max_height?: number | null;
+  metric: PredictionFilter["metric"];
+  percentile: number | null;
+  worst: boolean;
+  false_alarms: boolean;
+  compare_run_id: string | null;
+  score_bin: number | null;
+  show_ground_truth: boolean;
+  show_predictions: boolean;
+  color_by_error: boolean;
+  show_scores: boolean;
+  failure_outcomes: string[];
+  max_crops: number;
 };
 
 export type ObjectStats = {
@@ -72,10 +219,15 @@ export type ImageStats = {
 
 export type EmbeddingPoint = {
   entity_id: number;
+  image_id?: number;
   x: number;
   y: number;
   cluster_id: number;
   file_path?: string;
+  class_name?: string;
+  outcome?: string;
+  score?: number;
+  bbox?: [number, number, number, number];
 };
 
 export type EmbeddingProjection = {
@@ -124,6 +276,26 @@ export type RunRecord = {
 export type SessionState = {
   dataset_id: string | null;
   view: ViewSpec | null;
+  predictions?: PredictionSession | null;
+};
+
+export type BrowseEntry = {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+};
+
+export type BrowsePlace = {
+  name: string;
+  path: string;
+};
+
+export type BrowseResult = {
+  path: string;
+  parent: string | null;
+  entries: BrowseEntry[];
+  home?: string;
+  places?: BrowsePlace[];
 };
 
 export type TaskStatus = {
@@ -179,6 +351,38 @@ export const api = {
   deleteSavedView: (viewId: string) => request<{ ok: boolean }>(`/views/saved/${viewId}`, { method: "DELETE" }),
   imageStats: (datasetId: string) => request<ImageStats>(`/stats/${datasetId}/images`),
   objectStats: (datasetId: string) => request<ObjectStats>(`/stats/${datasetId}/objects`),
+  listPredictionRuns: (datasetId: string) => request<PredictionRun[]>(`/datasets/${datasetId}/predictions`),
+  loadPredictionRun: (datasetId: string, path: string, name?: string) =>
+    request<PredictionRun>(`/datasets/${datasetId}/predictions`, {
+      method: "POST",
+      body: JSON.stringify({ path, name: name || null })
+    }),
+  loadPredictionRunAsync: (datasetId: string, path: string, name?: string) =>
+    request<TaskStatus>(`/datasets/${datasetId}/predictions/async`, {
+      method: "POST",
+      body: JSON.stringify({ path, name: name || null })
+    }),
+  deletePredictionRun: (datasetId: string, runId: string) =>
+    request<{ ok: boolean }>(`/datasets/${datasetId}/predictions/${runId}`, { method: "DELETE" }),
+  predictionSummary: (
+    datasetId: string,
+    payload: {
+      run_ids: string[];
+      score_threshold: number;
+      iou_threshold: number;
+      ignored_classes: string[];
+      class_name: string | null;
+      class_names?: string[];
+      min_width?: number | null;
+      max_width?: number | null;
+      min_height?: number | null;
+      max_height?: number | null;
+    }
+  ) =>
+    request<PredictionSummary>(`/datasets/${datasetId}/predictions/summary`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
   runEmbeddings: (payload: unknown) =>
     request<RunRecord>("/embeddings/run", {
       method: "POST",
@@ -190,6 +394,12 @@ export const api = {
       body: JSON.stringify(payload)
     }),
   listEmbeddingRuns: (datasetId: string) => request<RunRecord[]>(`/embeddings/${datasetId}/runs`),
+  renameEmbeddingRun: (runId: string, name: string) =>
+    request<RunRecord>(`/embeddings/${runId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name })
+    }),
+  deleteEmbeddingRun: (runId: string) => request<{ ok: boolean }>(`/embeddings/${runId}`, { method: "DELETE" }),
   taskStatus: (taskId: string) => request<TaskStatus>(`/tasks/${taskId}`),
   projection: (runId: string) => request<EmbeddingProjection>(`/embeddings/projection/${runId}`),
   duplicatesVisual: (datasetId: string) => request<unknown[]>(`/duplicates/${datasetId}/visual`),
@@ -198,5 +408,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
+  browseFiles: (path?: string) => {
+    const query = path ? `?path=${encodeURIComponent(path)}` : "";
+    return request<BrowseResult>(`/files/browse${query}`);
+  },
   imageUrl: (filePath: string) => `${API}/media/image?path=${encodeURIComponent(filePath)}`
 };

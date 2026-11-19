@@ -44,6 +44,31 @@
         "focus": true
       },
       "problemMatcher": []
+    },
+    {
+      "label": "DataLens: Import predictions",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/datalens",
+      "args": [
+        "predictions",
+        "${input:predictionFile}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true
+      },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "predictionFile",
+      "type": "promptString",
+      "description": "Detection JSON path, or name=path. The file is attached to the dataset already open in DataLens."
     }
   ]
 }

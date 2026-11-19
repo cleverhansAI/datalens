@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from app.core.config import settings
 from app.embeddings.adapters import EmbeddingAdapterRegistry
 from app.models.schemas import EmbeddingRunRequest, RunRecord, ViewSpec
 from app.repositories import repo
+from app.services.prediction_service import prediction_service
 from app.services.view_service import view_service
 
 
@@ -32,6 +35,8 @@ class EmbeddingService:
         request: EmbeddingRunRequest,
         progress_callback: Callable[[float, str], None] | None = None
     ) -> RunRecord:
+        if request.failure_crops is not None:
+            return self._run_failure_crops(request, progress_callback)
         resolved_spec = view_service.resolve_spec(
             request.dataset_id,
             view_spec=request.view,
@@ -154,8 +159,172 @@ class EmbeddingService:
             repo.update_run_record(run_record.id, status="failed", error_message=str(exc))
             raise
 
+    def _run_failure_crops(self, request, progress_callback) -> RunRecord:
+        spec = request.failure_crops
+        self._emit_progress(progress_callback, 0, 1, "Selecting crops")
+        resolved_spec = view_service.resolve_spec(
+            request.dataset_id,
+            view_spec=request.view,
+            saved_view_id=request.saved_view_id
+        )
+        view = view_service.resolve(request.dataset_id, resolved_spec)
+        paths = {image.id: image.file_path for image in view.images}
+        targets = prediction_service.failure_targets(
+            request.dataset_id,
+            spec.prediction_filter,
+            [image.id for image in view.images],
+            outcomes=set(spec.outcomes),
+            max_crops=spec.max_crops
+        )
+        model_id = request.model.model_id
+        provider_name = request.model.provider
+        provider = self._registry.resolve(provider_name)
+        config = {
+            "provider": provider_name,
+            "model_id": model_id,
+            "mode": "crop",
+            "batch_size": request.model.batch_size,
+            "failure_crops": True,
+            "crop_count": len(targets)
+        }
+        run_record = repo.create_run_record(
+            dataset_id=request.dataset_id,
+            saved_view_id=request.saved_view_id,
+            run_type="embedding",
+            status="running",
+            config=config,
+            view_spec=resolved_spec
+        )
+        out_dir = self._output_dir(request.dataset_id, model_id, run_record.id)
+        os.makedirs(out_dir, exist_ok=True)
+        parquet_path = out_dir / "vectors.parquet"
+        writer: pq.ParquetWriter | None = None
+        try:
+            crops = []
+            metadata = []
+            self._emit_progress(progress_callback, 0, len(targets), "Cropping boxes")
+            for index, target in enumerate(targets, start=1):
+                path = paths.get(target.image_id)
+                if not path:
+                    continue
+                try:
+                    crop = _crop_box(path, target.bbox)
+                except (OSError, ValueError):
+                    continue
+                crops.append(crop)
+                metadata.append(
+                    {
+                        "entity_id": len(metadata) + 1,
+                        "image_id": target.image_id,
+                        "class_name": target.class_name,
+                        "outcome": target.outcome,
+                        "score": target.score,
+                        "bbox": list(target.bbox),
+                        "run_id": spec.prediction_filter.active_run_id
+                    }
+                )
+                crop_count = len(crops)
+                if crop_count == index or index == len(targets) or index % 50 == 0:
+                    self._emit_progress(progress_callback, index, len(targets), f"Cropped {index} of {len(targets)}")
+            (out_dir / "crops.json").write_text(json.dumps(metadata), encoding="utf-8")
+            vector_dim = 0
+            if not crops:
+                _write_empty_parquet(parquet_path)
+            else:
+                batch_size = self._batch_size(provider, request.model.batch_size)
+                buffer = _VectorBuffer(self._flush_rows)
+                schema: pa.Schema | None = None
+                embed = provider.embed_pil_images
+                for start in range(0, len(crops), batch_size):
+                    chunk = crops[start:start + batch_size]
+                    vectors = np.asarray(embed(chunk, model_id), dtype=np.float32)
+                    if vectors.ndim == 1:
+                        vectors = vectors.reshape(1, -1)
+                    vector_dim = int(vectors.shape[1])
+                    if schema is None:
+                        schema = _vector_schema(vector_dim)
+                        writer = pq.ParquetWriter(parquet_path, schema)
+                    ids = np.asarray(
+                        [item["entity_id"] for item in metadata[start:start + len(chunk)]],
+                        dtype=np.int64
+                    )
+                    for ready_ids, ready_vectors in buffer.add(ids, vectors):
+                        _write_vector_batch(
+                            writer,
+                            schema,
+                            ready_ids,
+                            ready_vectors,
+                            model_id=model_id,
+                            provider_name=provider_name,
+                            run_id=run_record.id,
+                            entity_type="failure_crop"
+                        )
+                    self._emit_progress(
+                        progress_callback,
+                        start + len(chunk),
+                        len(crops),
+                        f"Embedded {start + len(chunk)} of {len(crops)} crops"
+                    )
+                leftover = buffer.finish()
+                if leftover is not None and writer is not None and schema is not None:
+                    _write_vector_batch(
+                        writer,
+                        schema,
+                        leftover[0],
+                        leftover[1],
+                        model_id=model_id,
+                        provider_name=provider_name,
+                        run_id=run_record.id,
+                        entity_type="failure_crop"
+                    )
+                if writer is not None:
+                    writer.close()
+                    writer = None
+            for crop in crops:
+                crop.close()
+            index_path = self._write_faiss_index_from_parquet(parquet_path, out_dir)
+            artifact_paths = {"parquet": str(parquet_path), "crops": str(out_dir / "crops.json")}
+            if index_path is not None:
+                artifact_paths["faiss_index"] = index_path
+            run_record = repo.update_run_record(
+                run_record.id,
+                status="done",
+                config={**config, "dim": vector_dim, "image_count": len(metadata)},
+                artifact_path=str(parquet_path),
+                artifact_paths=artifact_paths,
+                error_message=None
+            )
+            self._emit_progress(
+                progress_callback,
+                len(metadata),
+                len(metadata),
+                f"Embedded {len(metadata)} crops"
+            )
+            return run_record
+        except Exception as exc:
+            if writer is not None:
+                writer.close()
+            parquet_path.unlink(missing_ok=True)
+            repo.update_run_record(run_record.id, status="failed", error_message=str(exc))
+            raise
+
     def list_runs(self, dataset_id: str) -> list[RunRecord]:
         return repo.list_runs(dataset_id, run_type="embedding")
+
+    def rename(self, run_id: str, name: str) -> RunRecord:
+        run = self._get_embedding_run(run_id)
+        config = dict(run.config)
+        cleaned = name.strip()
+        if cleaned:
+            config["name"] = cleaned
+        else:
+            config.pop("name", None)
+        return repo.update_run_record(run_id, config=config)
+
+    def delete(self, run_id: str) -> None:
+        run = self._get_embedding_run(run_id)
+        self._remove_artifacts(run)
+        repo.delete_run_record(run_id)
 
     def get_projection(self, run_id: str) -> dict[str, object]:
         run = self._get_embedding_run(run_id)
@@ -166,15 +335,26 @@ class EmbeddingService:
         projection = self._project_vectors(vectors)
         cluster_ids = self._cluster_points(projection)
         path_by_id = self._image_paths(run.dataset_id)
+        crops = self._crop_metadata(run)
         points = []
         for index in range(len(entity_ids)):
             point: dict[str, object] = {
                 "entity_id": int(entity_ids[index]),
+                "image_id": int(entity_ids[index]),
                 "x": float(projection[index, 0]),
                 "y": float(projection[index, 1]),
                 "cluster_id": int(cluster_ids[index])
             }
-            file_path = path_by_id.get(int(entity_ids[index]))
+            crop = crops.get(int(entity_ids[index]))
+            image_id = int(entity_ids[index])
+            if crop is not None:
+                image_id = int(crop["image_id"])
+                point["image_id"] = image_id
+                point["class_name"] = crop.get("class_name")
+                point["outcome"] = crop.get("outcome")
+                point["score"] = crop.get("score")
+                point["bbox"] = crop.get("bbox")
+            file_path = path_by_id.get(image_id)
             if file_path:
                 point["file_path"] = file_path
             points.append(point)
@@ -248,6 +428,18 @@ class EmbeddingService:
             return list_targets(dataset_id, spec)
         view = view_service.resolve(dataset_id, spec)
         return [(image.id, image.file_path) for image in view.images]
+
+    def _crop_metadata(self, run: RunRecord) -> dict[int, dict]:
+        path = Path(self._parquet_path_for_run(run)).with_name("crops.json")
+        if not path.is_file():
+            return {}
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(payload, list):
+            return {}
+        return {int(item["entity_id"]): item for item in payload if isinstance(item, dict) and "entity_id" in item}
 
     def _image_paths(self, dataset_id: str) -> dict[int, str]:
         image_paths = getattr(repo, "image_file_paths", None)
@@ -346,6 +538,23 @@ class EmbeddingService:
             remapped[labels == original_label] = mapped_label
         return remapped.astype(np.int32)
 
+    def _remove_artifacts(self, run: RunRecord) -> None:
+        paths: list[Path] = []
+        if run.artifact_path:
+            paths.append(Path(run.artifact_path))
+        for value in run.artifact_paths.values():
+            if isinstance(value, str) and value:
+                paths.append(Path(value))
+        removed_directories: set[Path] = set()
+        for path in paths:
+            parent = path.parent if path.is_file() or not path.exists() else path
+            if parent.name == run.id and parent not in removed_directories:
+                shutil.rmtree(parent, ignore_errors=True)
+                removed_directories.add(parent)
+        for path in paths:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+
     def _get_embedding_run(self, run_id: str) -> RunRecord:
         run = repo.get_run_record(run_id)
         if run.run_type != "embedding":
@@ -434,14 +643,15 @@ def _write_vector_batch(
     *,
     model_id: str,
     provider_name: str,
-    run_id: str
+    run_id: str,
+    entity_type: str = "image"
 ) -> None:
     count = len(ids)
     flat = pa.array(np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1), type=pa.float32())
     vector_array = pa.FixedSizeListArray.from_arrays(flat, int(vectors.shape[1]))
     batch = pa.record_batch(
         [
-            pa.array(["image"] * count, type=pa.string()),
+            pa.array([entity_type] * count, type=pa.string()),
             pa.array(ids, type=pa.int64()),
             pa.array([model_id] * count, type=pa.string()),
             pa.array([provider_name] * count, type=pa.string()),
@@ -451,6 +661,26 @@ def _write_vector_batch(
         schema=schema
     )
     writer.write_batch(batch)
+
+
+def _crop_box(path: str, bbox: tuple[float, float, float, float]):
+    from PIL import Image
+
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        x, y, width, height = bbox
+        pad = 0.15 * max(width, height, 1.0)
+        x1 = max(0, int(x - pad))
+        y1 = max(0, int(y - pad))
+        x2 = min(rgb.width, int(x + width + pad + 0.999))
+        y2 = min(rgb.height, int(y + height + pad + 0.999))
+        if x2 <= x1:
+            x2 = min(rgb.width, x1 + 1)
+        if y2 <= y1:
+            y2 = min(rgb.height, y1 + 1)
+        crop = rgb.crop((x1, y1, x2, y2))
+        crop.load()
+        return crop
 
 
 def _load_embedding_matrix(path: str) -> tuple[np.ndarray, np.ndarray]:

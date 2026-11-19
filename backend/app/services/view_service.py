@@ -7,7 +7,10 @@ from app.models.schemas import (
     AnnotationRecord,
     FilterClause,
     GroupCount,
+    GtMatchRecord,
     ImageRecord,
+    PredictionBoxRecord,
+    PredictionFilter,
     SavedView,
     SavedViewCreateRequest,
     SavedViewUpdateRequest,
@@ -15,6 +18,7 @@ from app.models.schemas import (
     ViewSpec,
 )
 from app.repositories import DatasetBundle, repo
+from app.services.prediction_service import prediction_service
 
 
 class ViewService:
@@ -85,16 +89,33 @@ class ViewService:
         dataset_id: str,
         spec: ViewSpec | None = None,
         *,
-        saved_view_id: str | None = None
+        saved_view_id: str | None = None,
+        prediction_filter: PredictionFilter | None = None
     ) -> ViewResult:
         resolved_spec = self.resolve_spec(dataset_id, view_spec=spec, saved_view_id=saved_view_id)
         resolved_view = self.resolve(dataset_id, resolved_spec)
+        if prediction_filter is not None:
+            ordered_ids = prediction_service.filter_image_ids(
+                dataset_id,
+                [image.id for image in resolved_view.images],
+                prediction_filter
+            )
+            if ordered_ids is not None:
+                resolved_view = self._restrict_view(resolved_view, ordered_ids, resolved_spec)
         page_size = max(1, min(resolved_spec.page_size, settings.max_page_size))
         page_start = max(resolved_spec.page - 1, 0) * page_size
         page_end = page_start + page_size
         page_images = resolved_view.images[page_start:page_end]
         page_image_ids = {img.id for img in page_images}
         page_annotations = [ann for ann in resolved_view.annotations if ann.image_id in page_image_ids]
+        predictions: list[PredictionBoxRecord] = []
+        gt_matches: list[GtMatchRecord] = []
+        if prediction_filter is not None and prediction_filter.active_run_id:
+            predictions, gt_matches = prediction_service.overlays_for_images(
+                dataset_id,
+                [image.id for image in page_images],
+                prediction_filter
+            )
         return ViewResult(
             total=resolved_view.total,
             total_annotations=resolved_view.total_annotations,
@@ -104,7 +125,39 @@ class ViewService:
             avg_height=resolved_view.avg_height,
             avg_aspect_ratio=resolved_view.avg_aspect_ratio,
             images=page_images,
-            annotations=page_annotations
+            annotations=page_annotations,
+            predictions=predictions,
+            gt_matches=gt_matches
+        )
+
+    def _restrict_view(self, view: ViewResult, ordered_ids: list[int], spec: ViewSpec) -> ViewResult:
+        by_id = {image.id: image for image in view.images}
+        images = [by_id[image_id] for image_id in ordered_ids if image_id in by_id]
+        image_ids = {image.id for image in images}
+        annotations = [ann for ann in view.annotations if ann.image_id in image_ids]
+        groups = self._group_counts(None, images, annotations, spec.group_by)
+        class_distribution = dict(
+            sorted(Counter(ann.class_name for ann in annotations).items(), key=lambda item: (-item[1], item[0]))
+        )
+        image_count = len(images)
+        if image_count:
+            avg_width = sum(image.width for image in images) / image_count
+            avg_height = sum(image.height for image in images) / image_count
+            avg_aspect_ratio = sum(image.aspect_ratio for image in images) / image_count
+        else:
+            avg_width = 0.0
+            avg_height = 0.0
+            avg_aspect_ratio = 0.0
+        return ViewResult(
+            total=image_count,
+            total_annotations=len(annotations),
+            class_distribution=class_distribution,
+            groups=groups,
+            avg_width=avg_width,
+            avg_height=avg_height,
+            avg_aspect_ratio=avg_aspect_ratio,
+            images=images,
+            annotations=annotations
         )
 
     def _build_full_view(self, bundle: DatasetBundle, spec: ViewSpec) -> ViewResult:
@@ -204,7 +257,7 @@ class ViewService:
 
     def _group_counts(
         self,
-        bundle: DatasetBundle,
+        bundle: DatasetBundle | None,
         images,
         annotations: list[AnnotationRecord],
         group_by: str | None

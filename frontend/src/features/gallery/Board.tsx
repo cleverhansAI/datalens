@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { api, type ViewResult } from "@/lib/api";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { api, type GtMatch, type PredictionBox, type ViewResult } from "@/lib/api";
 
 type Props = {
   view: ViewResult | null;
@@ -9,6 +9,12 @@ type Props = {
   density: GalleryDensity;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  showGroundTruth?: boolean;
+  showPredictions?: boolean;
+  colorByError?: boolean;
+  showScores?: boolean;
+  activeRunId?: string;
+  runColors?: Record<string, string>;
 };
 
 type ViewImage = ViewResult["images"][number];
@@ -19,7 +25,19 @@ const INITIAL_RENDER_COUNT: Record<GalleryDensity, number> = {
   comfortable: 60
 };
 
-export function Board({ view, loading, density, loadingMore = false, onLoadMore }: Props) {
+export function Board({
+  view,
+  loading,
+  density,
+  loadingMore = false,
+  onLoadMore,
+  showGroundTruth = true,
+  showPredictions = true,
+  colorByError = false,
+  showScores = true,
+  activeRunId = "",
+  runColors = {}
+}: Props) {
   const [selectedImageId, setSelectedImageId] = useState<number | null>(null);
   const [renderCount, setRenderCount] = useState<number>(INITIAL_RENDER_COUNT[density]);
 
@@ -46,6 +64,27 @@ export function Board({ view, loading, density, loadingMore = false, onLoadMore 
     return map;
   }, [view, visibleImageIds]);
 
+  const predictionsByImage = useMemo(() => {
+    const map = new Map<number, PredictionBox[]>();
+    for (const box of view?.predictions ?? []) {
+      if (!visibleImageIds.has(box.image_id)) {
+        continue;
+      }
+      const current = map.get(box.image_id) ?? [];
+      current.push(box);
+      map.set(box.image_id, current);
+    }
+    return map;
+  }, [view, visibleImageIds]);
+
+  const gtMatchesById = useMemo(() => {
+    const map = new Map<number, GtMatch>();
+    for (const match of view?.gt_matches ?? []) {
+      map.set(match.annotation_id, match);
+    }
+    return map;
+  }, [view]);
+
   const selectedImage = useMemo(
     () => visibleImages.find((img) => img.id === selectedImageId) ?? null,
     [selectedImageId, visibleImages]
@@ -58,6 +97,10 @@ export function Board({ view, loading, density, loadingMore = false, onLoadMore 
   const selectedAnnotations = useMemo(
     () => (selectedImage ? annotationsByImage.get(selectedImage.id) ?? [] : []),
     [annotationsByImage, selectedImage]
+  );
+  const selectedPredictions = useMemo(
+    () => (selectedImage ? predictionsByImage.get(selectedImage.id) ?? [] : []),
+    [predictionsByImage, selectedImage]
   );
   const hasPreviousImage = selectedImageIndex > 0;
   const hasNextImage = selectedImageIndex >= 0 && selectedImageIndex < visibleImages.length - 1;
@@ -154,7 +197,15 @@ export function Board({ view, loading, density, loadingMore = false, onLoadMore 
               <AnnotatedImagePreview
                 image={img}
                 annotations={annotationsByImage.get(img.id) ?? []}
+                predictions={predictionsByImage.get(img.id) ?? []}
+                gtMatches={gtMatchesById}
                 density={density}
+                showGroundTruth={showGroundTruth}
+                showPredictions={showPredictions}
+                colorByError={colorByError}
+                showScores={showScores}
+                activeRunId={activeRunId}
+                runColors={runColors}
               />
             </button>
           </div>
@@ -192,6 +243,14 @@ export function Board({ view, loading, density, loadingMore = false, onLoadMore 
         <ImageDetailModal
           image={selectedImage}
           annotations={selectedAnnotations}
+          predictions={selectedPredictions}
+          gtMatches={gtMatchesById}
+          showGroundTruth={showGroundTruth}
+          showPredictions={showPredictions}
+          colorByError={colorByError}
+          showScores={showScores}
+          activeRunId={activeRunId}
+          runColors={runColors}
           imageIndex={selectedImageIndex}
           imageCount={visibleImages.length}
           hasPreviousImage={hasPreviousImage}
@@ -208,11 +267,27 @@ export function Board({ view, loading, density, loadingMore = false, onLoadMore 
 function AnnotatedImagePreview({
   image,
   annotations,
-  density
+  predictions,
+  gtMatches,
+  density,
+  showGroundTruth,
+  showPredictions,
+  colorByError,
+  showScores,
+  activeRunId,
+  runColors
 }: {
   image: ViewImage;
   annotations: ViewAnnotation[];
+  predictions: PredictionBox[];
+  gtMatches: Map<number, GtMatch>;
   density: GalleryDensity;
+  showGroundTruth: boolean;
+  showPredictions: boolean;
+  colorByError: boolean;
+  showScores: boolean;
+  activeRunId: string;
+  runColors: Record<string, string>;
 }) {
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
 
@@ -233,27 +308,20 @@ function AnnotatedImagePreview({
             onError={() => setLoadFailed(true)}
           />
           <div className="pointer-events-none absolute inset-0">
-            {annotations.map((ann) => {
-              const [x, y, width, height] = ann.bbox_xywh;
-              return (
-                <div
-                  key={ann.id}
-                  className="absolute border border-cyan-400/90 shadow-[0_0_0_1px_rgba(2,6,23,0.75)]"
-                  style={{
-                    left: `${(x / image.width) * 100}%`,
-                    top: `${(y / image.height) * 100}%`,
-                    width: `${(width / image.width) * 100}%`,
-                    height: `${(height / image.height) * 100}%`
-                  }}
-                >
-                  {density === "comfortable" ? (
-                    <div className="absolute left-0 top-0 rounded-br-md bg-cyan-400/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-950">
-                      {ann.class_name}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
+            <BoxLayer
+              image={image}
+              annotations={annotations}
+              predictions={predictions}
+              gtMatches={gtMatches}
+              showGroundTruth={showGroundTruth}
+              showPredictions={showPredictions}
+              colorByError={colorByError}
+              showScores={density === "comfortable"}
+              includeScore={showScores}
+              activeRunId={activeRunId}
+              runColors={runColors}
+              thick={false}
+            />
           </div>
         </>
       ) : (
@@ -268,6 +336,14 @@ function AnnotatedImagePreview({
 function ImageDetailModal({
   image,
   annotations,
+  predictions,
+  gtMatches,
+  showGroundTruth,
+  showPredictions,
+  colorByError,
+  showScores,
+  activeRunId,
+  runColors,
   imageIndex,
   imageCount,
   hasPreviousImage,
@@ -278,6 +354,14 @@ function ImageDetailModal({
 }: {
   image: ViewImage;
   annotations: ViewAnnotation[];
+  predictions: PredictionBox[];
+  gtMatches: Map<number, GtMatch>;
+  showGroundTruth: boolean;
+  showPredictions: boolean;
+  colorByError: boolean;
+  showScores: boolean;
+  activeRunId: string;
+  runColors: Record<string, string>;
   imageIndex: number;
   imageCount: number;
   hasPreviousImage: boolean;
@@ -310,6 +394,130 @@ function ImageDetailModal({
       }))
       .sort((left, right) => right.count - left.count || left.className.localeCompare(right.className));
   }, [annotations]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef<ImageZoom>({ scale: 1, x: 0, y: 0 });
+  const [zoom, setZoom] = useState<ImageZoom>({ scale: 1, x: 0, y: 0 });
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const reset = { scale: 1, x: 0, y: 0 };
+    zoomRef.current = reset;
+    setZoom(reset);
+    setSelectedKey(null);
+  }, [image.id]);
+
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const stage = stageRef.current;
+    if (!dialog || !stage) {
+      return;
+    }
+    const zoomStage = stage;
+    function onWheel(event: WheelEvent) {
+      const sidebar = sidebarRef.current;
+      if (sidebar && event.target instanceof Node && sidebar.contains(event.target)) {
+        return;
+      }
+      event.preventDefault();
+      const current = zoomRef.current;
+      const nextScale = clampZoom(current.scale * Math.exp(-event.deltaY * 0.0016));
+      const pane = zoomStage.parentElement;
+      const paneRect = pane?.getBoundingClientRect();
+      const insidePane = paneRect
+        ? event.clientX >= paneRect.left &&
+          event.clientX <= paneRect.right &&
+          event.clientY >= paneRect.top &&
+          event.clientY <= paneRect.bottom
+        : false;
+      const pointerX = insidePane && paneRect ? event.clientX - (paneRect.left + paneRect.width / 2) : 0;
+      const pointerY = insidePane && paneRect ? event.clientY - (paneRect.top + paneRect.height / 2) : 0;
+      const next = nextImageZoom(current, nextScale, pointerX, pointerY);
+      zoomRef.current = next;
+      setZoom(next);
+    }
+    dialog.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    return () => dialog.removeEventListener("wheel", onWheel, { capture: true });
+  }, []);
+
+  function resetZoom() {
+    const reset = { scale: 1, x: 0, y: 0 };
+    zoomRef.current = reset;
+    setZoom(reset);
+  }
+
+  function selectBoxAt(clientX: number, clientY: number) {
+    const stage = stageRef.current;
+    if (!stage || image.width <= 0 || image.height <= 0) {
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const x = ((clientX - rect.left) / rect.width) * image.width;
+    const y = ((clientY - rect.top) / rect.height) * image.height;
+    const hits = boxesAtPoint(annotations, predictions, showGroundTruth, showPredictions, x, y);
+    setSelectedKey((current) => nextBoxKey(hits, current));
+  }
+
+  function onStagePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) {
+      return;
+    }
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origin = zoomRef.current;
+    const target = event.currentTarget;
+    let panning = false;
+    target.setPointerCapture(event.pointerId);
+    function onMove(moveEvent: PointerEvent) {
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 5 || origin.scale <= 1) {
+        return;
+      }
+      panning = true;
+      const next = {
+        scale: origin.scale,
+        x: origin.x + moveEvent.clientX - startX,
+        y: origin.y + moveEvent.clientY - startY
+      };
+      zoomRef.current = next;
+      setZoom(next);
+    }
+    function onUp(upEvent: PointerEvent) {
+      target.removeEventListener("pointermove", onMove);
+      target.removeEventListener("pointerup", onUp);
+      if (!panning) {
+        selectBoxAt(upEvent.clientX, upEvent.clientY);
+      }
+    }
+    target.addEventListener("pointermove", onMove);
+    target.addEventListener("pointerup", onUp);
+  }
+
+  useEffect(() => {
+    if (!selectedKey || !sidebarRef.current) {
+      return;
+    }
+    const node = sidebarRef.current.querySelector(`[data-box-key="${CSS.escape(selectedKey)}"]`);
+    if (!(node instanceof HTMLElement)) {
+      return;
+    }
+    const details = node.closest("details");
+    if (details) {
+      details.open = true;
+    }
+    requestAnimationFrame(() => node.scrollIntoView({ block: "nearest" }));
+  }, [selectedKey]);
 
   return (
     <div
@@ -317,6 +525,7 @@ function ImageDetailModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="h-[95vh] w-full max-w-[96vw] rounded-[28px] border border-slate-800 bg-slate-950/95 p-5 shadow-[0_30px_100px_rgba(2,6,23,0.75)]"
         onClick={(event) => event.stopPropagation()}
       >
@@ -355,7 +564,7 @@ function ImageDetailModal({
           </div>
         </div>
         <div className="grid h-[calc(95vh-7.5rem)] gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="relative flex min-h-0 items-center justify-center overflow-auto rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+          <div className="relative flex min-h-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
             <button
               type="button"
               aria-label="Show previous image"
@@ -374,36 +583,46 @@ function ImageDetailModal({
             >
               ›
             </button>
-            <div className="relative inline-block max-h-full max-w-full">
+            <div
+              ref={stageRef}
+              className={`relative inline-block max-h-full max-w-full ${zoom.scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
+              style={{
+                transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`,
+                transformOrigin: "center center"
+              }}
+              onPointerDown={onStagePointerDown}
+              onDoubleClick={resetZoom}
+            >
               <img
                 src={api.imageUrl(image.file_path)}
                 alt={image.file_path}
+                draggable={false}
                 className="block max-h-[82vh] max-w-full rounded-xl"
               />
               <div className="pointer-events-none absolute inset-0">
-                {annotations.map((ann) => {
-                  const [x, y, width, height] = ann.bbox_xywh;
-                  return (
-                    <div
-                      key={ann.id}
-                      className="absolute border-2 border-cyan-400 shadow-[0_0_0_1px_rgba(8,15,30,0.8)]"
-                      style={{
-                        left: `${(x / image.width) * 100}%`,
-                        top: `${(y / image.height) * 100}%`,
-                        width: `${(width / image.width) * 100}%`,
-                        height: `${(height / image.height) * 100}%`
-                      }}
-                    >
-                      <div className="absolute left-0 top-0 rounded-br-md bg-cyan-400/90 px-2 py-1 text-[11px] font-semibold text-slate-950">
-                        {ann.class_name}
-                      </div>
-                    </div>
-                  );
-                })}
+                <BoxLayer
+                  image={image}
+                  annotations={annotations}
+                  predictions={predictions}
+                  gtMatches={gtMatches}
+                  showGroundTruth={showGroundTruth}
+                  showPredictions={showPredictions}
+                  colorByError={colorByError}
+                  showScores={showScores}
+                  includeScore={showScores}
+                  activeRunId={activeRunId}
+                  runColors={runColors}
+                  thick
+                  selectedKey={selectedKey}
+                  labelScale={zoom.scale}
+                />
               </div>
             </div>
+            <p className="pointer-events-none absolute bottom-3 left-3 rounded-full border border-slate-700/80 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.16em] text-slate-400">
+              Click a box · scroll to zoom{zoom.scale > 1 ? " · drag to move · double-click to reset" : ""}
+            </p>
           </div>
-          <div className="min-h-0 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+          <div ref={sidebarRef} className="min-h-0 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
               <h4 className="panel-title text-sm font-semibold">Image Details</h4>
               <dl className="mt-3 space-y-2 text-sm">
@@ -411,9 +630,10 @@ function ImageDetailModal({
                 <DetailRow label="Directory" value={image.directory_name} />
                 <DetailRow label="Dimensions" value={`${image.width}x${image.height}`} />
                 <DetailRow label="Detections" value={String(annotations.length)} />
+                <DetailRow label="Predictions" value={String(predictions.length)} />
               </dl>
             </div>
-            <h4 className="mt-4 panel-title text-sm font-semibold">Detected Classes</h4>
+            <h4 className="mt-4 panel-title text-sm font-semibold">Annotations</h4>
             <p className="mt-2 text-xs text-slate-500">Expand a class to inspect the exact bounding boxes for that label.</p>
             <div className="mt-3 space-y-3">
               {classGroups.length > 0 ? (
@@ -431,8 +651,15 @@ function ImageDetailModal({
                     <div className="mt-3 space-y-2">
                       {group.annotations.map((ann, index) => {
                         const [x, y, width, height] = ann.bbox_xywh;
+                        const boxKey = annotationKey(ann.id);
+                        const selected = selectedKey === boxKey;
                         return (
-                          <div key={ann.id} className="rounded-lg border border-slate-800 bg-slate-950/80 p-3">
+                          <div
+                            key={ann.id}
+                            data-box-key={boxKey}
+                            className={`rounded-lg border p-3 ${selected ? "border-cyan-300 bg-cyan-400/10" : "border-slate-800 bg-slate-950/80"}`}
+                            onClick={() => setSelectedKey(boxKey)}
+                          >
                             <div className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
                               Box {index + 1}
                             </div>
@@ -452,11 +679,65 @@ function ImageDetailModal({
                 </div>
               )}
             </div>
+            <h4 className="mt-4 panel-title text-sm font-semibold">Predictions</h4>
+            <div className="mt-3 space-y-3">
+              {predictions.length > 0 ? (
+                groupPredictions(predictions).map((group) => (
+                  <div key={group.runId} className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-sm">
+                    <div className="font-medium" style={{ color: runColors[group.runId] ?? "#f59e0b" }}>{group.runName}</div>
+                    <div className="mt-2 space-y-2">
+                      {group.boxes.map((box) => {
+                        const [x, y, width, height] = box.bbox_xywh;
+                        const boxKey = predictionKey(box.run_id, box.id);
+                        const selected = selectedKey === boxKey;
+                        return (
+                          <div
+                            key={`${box.run_id}-${box.id}`}
+                            data-box-key={boxKey}
+                            className={`rounded-lg border p-3 ${selected ? "border-amber-300 bg-amber-400/10" : "border-slate-800 bg-slate-950/80"}`}
+                            onClick={() => setSelectedKey(boxKey)}
+                          >
+                            <div className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
+                              {box.class_name} · {box.outcome} · {box.score.toFixed(2)}
+                            </div>
+                            <div className="mt-1 font-mono text-[11px] text-slate-400">
+                              bbox [{x.toFixed(1)}, {y.toFixed(1)}, {width.toFixed(1)}, {height.toFixed(1)}] · IoU {box.iou.toFixed(2)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-sm text-slate-400">
+                  No predictions for this image.
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
+}
+
+type ImageZoom = { scale: number; x: number; y: number };
+
+function clampZoom(scale: number): number {
+  return Math.min(12, Math.max(1, scale));
+}
+
+function nextImageZoom(current: ImageZoom, nextScale: number, pointerX: number, pointerY: number): ImageZoom {
+  if (nextScale <= 1) {
+    return { scale: 1, x: 0, y: 0 };
+  }
+  const ratio = nextScale / current.scale;
+  return {
+    scale: nextScale,
+    x: pointerX - (pointerX - current.x) * ratio,
+    y: pointerY - (pointerY - current.y) * ratio
+  };
 }
 
 function DetailRow({ label, value }: { label: string; value: string }) {
@@ -466,4 +747,219 @@ function DetailRow({ label, value }: { label: string; value: string }) {
       <dd className="max-w-[65%] break-all text-right text-sm text-slate-200">{value}</dd>
     </div>
   );
+}
+
+function BoxLayer({
+  image,
+  annotations,
+  predictions,
+  gtMatches,
+  showGroundTruth,
+  showPredictions,
+  colorByError,
+  showScores,
+  includeScore,
+  activeRunId,
+  runColors,
+  thick,
+  selectedKey = null,
+  labelScale = 1
+}: {
+  image: ViewImage;
+  annotations: ViewAnnotation[];
+  predictions: PredictionBox[];
+  gtMatches: Map<number, GtMatch>;
+  showGroundTruth: boolean;
+  showPredictions: boolean;
+  colorByError: boolean;
+  showScores: boolean;
+  includeScore: boolean;
+  activeRunId: string;
+  runColors: Record<string, string>;
+  thick: boolean;
+  selectedKey?: string | null;
+  labelScale?: number;
+}) {
+  return (
+    <>
+      {showGroundTruth
+        ? annotations.map((ann) => {
+            const match = gtMatches.get(ann.id);
+            const missed = colorByError && (match?.outcome === "fn" || match?.outcome === "localization_miss");
+            const color = missed ? "#f59e0b" : "#22d3ee";
+            return (
+              <BoxFrame
+                key={`gt-${ann.id}`}
+                image={image}
+                bbox={ann.bbox_xywh}
+                color={color}
+                dashed={colorByError && match?.outcome === "localization_miss"}
+                label={ann.class_name}
+                showLabel={showScores || thick}
+                thick={thick}
+                selected={selectedKey === annotationKey(ann.id)}
+                labelScale={labelScale}
+              />
+            );
+          })
+        : null}
+      {showPredictions
+        ? predictions.map((box) => {
+            const active = box.run_id === activeRunId;
+            const color = active && colorByError ? errorColor(box.outcome) : (runColors[box.run_id] ?? "#f59e0b");
+            const label = includeScore ? `${box.class_name} ${box.score.toFixed(2)}` : box.class_name;
+            return (
+              <BoxFrame
+                key={`pred-${box.run_id}-${box.id}`}
+                image={image}
+                bbox={box.bbox_xywh}
+                color={color}
+                dashed={active && colorByError && box.outcome === "duplicate"}
+                label={label}
+                showLabel={showScores || thick}
+                thick={thick}
+                selected={selectedKey === predictionKey(box.run_id, box.id)}
+                labelScale={labelScale}
+              />
+            );
+          })
+        : null}
+    </>
+  );
+}
+
+function BoxFrame({
+  image,
+  bbox,
+  color,
+  dashed,
+  label,
+  showLabel,
+  thick,
+  selected = false,
+  labelScale = 1
+}: {
+  image: ViewImage;
+  bbox: [number, number, number, number];
+  color: string;
+  dashed: boolean;
+  label: string;
+  showLabel: boolean;
+  thick: boolean;
+  selected?: boolean;
+  labelScale?: number;
+}) {
+  const [x, y, width, height] = bbox;
+  const placeBelow = y / image.height < 0.04;
+  const scale = labelScale > 0 ? labelScale : 1;
+  const stroke = (selected ? 3 : thick ? 2 : 1) / scale;
+  return (
+    <div
+      className="absolute"
+      style={{
+        left: `${(x / image.width) * 100}%`,
+        top: `${(y / image.height) * 100}%`,
+        width: `${(width / image.width) * 100}%`,
+        height: `${(height / image.height) * 100}%`,
+        outlineStyle: dashed ? "dashed" : "solid",
+        outlineWidth: stroke,
+        outlineColor: color,
+        zIndex: selected ? 2 : 0,
+        boxShadow: selected
+          ? `0 0 0 ${2 / scale}px #f8fafc, 0 0 0 ${4 / scale}px rgba(2,6,23,0.9)`
+          : `0 0 0 ${1 / scale}px rgba(2,6,23,0.75)`
+      }}
+    >
+      {showLabel ? (
+        <div
+          className="absolute left-0 z-10 w-max whitespace-nowrap rounded-sm px-1 py-0.5 text-[10px] font-semibold leading-none text-slate-950"
+          style={{
+            backgroundColor: color,
+            top: placeBelow ? "100%" : "auto",
+            bottom: placeBelow ? "auto" : "100%",
+            transform: scale === 1 ? undefined : `scale(${1 / scale})`,
+            transformOrigin: placeBelow ? "left top" : "left bottom"
+          }}
+        >
+          {label}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function annotationKey(id: number): string {
+  return `gt:${id}`;
+}
+
+function predictionKey(runId: string, id: number): string {
+  return `pred:${runId}:${id}`;
+}
+
+function pointInBox(bbox: [number, number, number, number], x: number, y: number): boolean {
+  const [left, top, width, height] = bbox;
+  return x >= left && y >= top && x <= left + width && y <= top + height;
+}
+
+function boxesAtPoint(
+  annotations: ViewAnnotation[],
+  predictions: PredictionBox[],
+  showGroundTruth: boolean,
+  showPredictions: boolean,
+  x: number,
+  y: number
+): string[] {
+  const hits: { key: string; area: number }[] = [];
+  if (showGroundTruth) {
+    for (const annotation of annotations) {
+      if (pointInBox(annotation.bbox_xywh, x, y)) {
+        const [, , width, height] = annotation.bbox_xywh;
+        hits.push({ key: annotationKey(annotation.id), area: width * height });
+      }
+    }
+  }
+  if (showPredictions) {
+    for (const box of predictions) {
+      if (pointInBox(box.bbox_xywh, x, y)) {
+        const [, , width, height] = box.bbox_xywh;
+        hits.push({ key: predictionKey(box.run_id, box.id), area: width * height });
+      }
+    }
+  }
+  hits.sort((left, right) => left.area - right.area || left.key.localeCompare(right.key));
+  return hits.map((hit) => hit.key);
+}
+
+function nextBoxKey(hits: string[], current: string | null): string | null {
+  if (hits.length === 0) {
+    return null;
+  }
+  const index = current ? hits.indexOf(current) : -1;
+  if (index === -1) {
+    return hits[0];
+  }
+  return hits[(index + 1) % hits.length];
+}
+
+function groupPredictions(predictions: PredictionBox[]) {
+  const groups = new Map<string, { runId: string; runName: string; boxes: PredictionBox[] }>();
+  for (const box of predictions) {
+    const current = groups.get(box.run_id) ?? { runId: box.run_id, runName: box.run_name, boxes: [] };
+    current.boxes.push(box);
+    groups.set(box.run_id, current);
+  }
+  return Array.from(groups.values());
+}
+
+function errorColor(outcome: string): string {
+  if (outcome === "tp") {
+    return "#22c55e";
+  }
+  if (outcome === "class_confusion") {
+    return "#d946ef";
+  }
+  if (outcome === "duplicate") {
+    return "#fb7185";
+  }
+  return "#ef4444";
 }

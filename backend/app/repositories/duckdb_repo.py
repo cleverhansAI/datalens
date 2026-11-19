@@ -15,6 +15,7 @@ from app.models.schemas import (
     Dataset,
     FilterClause,
     ImageRecord,
+    PredictionRun,
     RunRecord,
     SavedView,
     ViewSpec,
@@ -33,6 +34,7 @@ class DuckDBRepository:
 
     def __init__(self, db_url: str) -> None:
         self._lock = threading.RLock()
+        self._prediction_insert_batch = 25_000
         self._conn = duckdb.connect(self._resolve_path(db_url))
         self._create_tables()
 
@@ -127,6 +129,38 @@ class DuckDBRepository:
                     error_message VARCHAR,
                     created_at TIMESTAMP NOT NULL,
                     updated_at TIMESTAMP NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS prediction_runs (
+                    id VARCHAR PRIMARY KEY,
+                    dataset_id VARCHAR NOT NULL,
+                    name VARCHAR NOT NULL,
+                    source_path VARCHAR NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
+                    detection_count INTEGER NOT NULL,
+                    unknown_image_count INTEGER NOT NULL,
+                    score_min DOUBLE NOT NULL,
+                    score_max DOUBLE NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS predictions (
+                    dataset_id VARCHAR NOT NULL,
+                    run_id VARCHAR NOT NULL,
+                    id BIGINT NOT NULL,
+                    image_id BIGINT NOT NULL,
+                    class_id INTEGER NOT NULL,
+                    class_name VARCHAR NOT NULL,
+                    bbox_x DOUBLE NOT NULL,
+                    bbox_y DOUBLE NOT NULL,
+                    bbox_w DOUBLE NOT NULL,
+                    bbox_h DOUBLE NOT NULL,
+                    score DOUBLE NOT NULL
                 );
                 """
             )
@@ -356,6 +390,11 @@ class DuckDBRepository:
         with self._lock:
             self._conn.execute("DELETE FROM saved_views WHERE id = ?", [saved_view_id])
 
+    def delete_run_record(self, run_id: str) -> None:
+        self.get_run_record(run_id)
+        with self._lock:
+            self._conn.execute("DELETE FROM runs WHERE id = ?", [run_id])
+
     def create_run_record(
         self,
         *,
@@ -516,6 +555,198 @@ class DuckDBRepository:
             ).fetchall()
         return [(int(row[0]), str(row[1])) for row in rows]
 
+    def replace_prediction_run(
+        self,
+        *,
+        dataset_id: str,
+        name: str,
+        source_path: str,
+        rows: list[tuple[int, int, int, str, float, float, float, float, float]],
+        unknown_image_count: int,
+        progress: Callable[[int, int], None] | None = None
+    ) -> PredictionRun:
+        scores = [row[8] for row in rows]
+        score_min = min(scores) if scores else 0.0
+        score_max = max(scores) if scores else 0.0
+        created_at = datetime.now(tz=UTC).replace(tzinfo=None)
+        with self._lock:
+            self._require_dataset(dataset_id)
+            existing = self._conn.execute(
+                """
+                SELECT id FROM prediction_runs
+                WHERE dataset_id = ? AND name = ?
+                """,
+                [dataset_id, name]
+            ).fetchone()
+            run_id = str(existing[0]) if existing is not None else str(uuid4())
+            self._conn.execute(
+                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?",
+                [dataset_id, run_id]
+            )
+            self._conn.execute("DELETE FROM prediction_runs WHERE id = ?", [run_id])
+            self._conn.execute(
+                """
+                INSERT INTO prediction_runs (
+                    id, dataset_id, name, source_path, created_at, detection_count,
+                    unknown_image_count, score_min, score_max
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    run_id,
+                    dataset_id,
+                    name,
+                    source_path,
+                    created_at,
+                    len(rows),
+                    unknown_image_count,
+                    score_min,
+                    score_max
+                ]
+            )
+            self._insert_prediction_rows(dataset_id, run_id, rows, progress)
+        return PredictionRun(
+            id=run_id,
+            dataset_id=dataset_id,
+            name=name,
+            source_path=source_path,
+            created_at=created_at.replace(tzinfo=UTC),
+            detection_count=len(rows),
+            unknown_image_count=unknown_image_count,
+            score_min=score_min,
+            score_max=score_max
+        )
+
+    def _insert_prediction_rows(
+        self,
+        dataset_id: str,
+        run_id: str,
+        rows: list[tuple[int, int, int, str, float, float, float, float, float]],
+        progress: Callable[[int, int], None] | None
+    ) -> None:
+        total = len(rows)
+        if progress is not None:
+            progress(0, total)
+        batch_size = max(1, self._prediction_insert_batch)
+        for start in range(0, total, batch_size):
+            chunk = rows[start:start + batch_size]
+            self._append_prediction_chunk(dataset_id, run_id, chunk)
+            if progress is not None:
+                progress(start + len(chunk), total)
+
+    def _append_prediction_chunk(
+        self,
+        dataset_id: str,
+        run_id: str,
+        rows: list[tuple[int, int, int, str, float, float, float, float, float]]
+    ) -> None:
+        import pyarrow as pa
+
+        count = len(rows)
+        table = pa.table(
+            {
+                "dataset_id": pa.array([dataset_id] * count),
+                "run_id": pa.array([run_id] * count),
+                "id": pa.array([row[0] for row in rows], type=pa.int64()),
+                "image_id": pa.array([row[1] for row in rows], type=pa.int64()),
+                "class_id": pa.array([row[2] for row in rows], type=pa.int32()),
+                "class_name": pa.array([row[3] for row in rows]),
+                "bbox_x": pa.array([row[4] for row in rows], type=pa.float64()),
+                "bbox_y": pa.array([row[5] for row in rows], type=pa.float64()),
+                "bbox_w": pa.array([row[6] for row in rows], type=pa.float64()),
+                "bbox_h": pa.array([row[7] for row in rows], type=pa.float64()),
+                "score": pa.array([row[8] for row in rows], type=pa.float64())
+            }
+        )
+        self._conn.register("prediction_batch", table)
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO predictions (
+                    dataset_id, run_id, id, image_id, class_id, class_name,
+                    bbox_x, bbox_y, bbox_w, bbox_h, score
+                )
+                SELECT dataset_id, run_id, id, image_id, class_id, class_name,
+                       bbox_x, bbox_y, bbox_w, bbox_h, score
+                FROM prediction_batch
+                """
+            )
+        finally:
+            self._conn.unregister("prediction_batch")
+
+    def list_prediction_runs(self, dataset_id: str) -> list[PredictionRun]:
+        with self._lock:
+            self._require_dataset(dataset_id)
+            rows = self._conn.execute(
+                """
+                SELECT id, dataset_id, name, source_path, created_at, detection_count,
+                       unknown_image_count, score_min, score_max
+                FROM prediction_runs
+                WHERE dataset_id = ?
+                ORDER BY created_at
+                """,
+                [dataset_id]
+            ).fetchall()
+        return [self._prediction_run_from_row(row) for row in rows]
+
+    def get_prediction_run(self, dataset_id: str, run_id: str) -> PredictionRun:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, dataset_id, name, source_path, created_at, detection_count,
+                       unknown_image_count, score_min, score_max
+                FROM prediction_runs
+                WHERE dataset_id = ? AND id = ?
+                """,
+                [dataset_id, run_id]
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Prediction run not found: {run_id}")
+        return self._prediction_run_from_row(row)
+
+    def delete_prediction_run(self, dataset_id: str, run_id: str) -> None:
+        with self._lock:
+            self.get_prediction_run(dataset_id, run_id)
+            self._conn.execute(
+                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?",
+                [dataset_id, run_id]
+            )
+            self._conn.execute(
+                "DELETE FROM prediction_runs WHERE dataset_id = ? AND id = ?",
+                [dataset_id, run_id]
+            )
+
+    def list_prediction_rows(
+        self,
+        dataset_id: str,
+        run_id: str
+    ) -> list[tuple[int, int, int, str, float, float, float, float, float]]:
+        with self._lock:
+            self.get_prediction_run(dataset_id, run_id)
+            rows = self._conn.execute(
+                """
+                SELECT id, image_id, class_id, class_name, bbox_x, bbox_y, bbox_w, bbox_h, score
+                FROM predictions
+                WHERE dataset_id = ? AND run_id = ?
+                ORDER BY id
+                """,
+                [dataset_id, run_id]
+            ).fetchall()
+        return [
+            (
+                int(row[0]),
+                int(row[1]),
+                int(row[2]),
+                str(row[3]),
+                float(row[4]),
+                float(row[5]),
+                float(row[6]),
+                float(row[7]),
+                float(row[8])
+            )
+            for row in rows
+        ]
+
     def image_file_paths(self, dataset_id: str) -> dict[int, str]:
         with self._lock:
             self._require_dataset(dataset_id)
@@ -528,6 +759,22 @@ class DuckDBRepository:
                 [dataset_id]
             ).fetchall()
         return {int(row[0]): str(row[1]) for row in rows}
+
+    def _prediction_run_from_row(self, row) -> PredictionRun:
+        created_at = row[4]
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        return PredictionRun(
+            id=str(row[0]),
+            dataset_id=str(row[1]),
+            name=str(row[2]),
+            source_path=str(row[3]),
+            created_at=created_at,
+            detection_count=int(row[5]),
+            unknown_image_count=int(row[6]),
+            score_min=float(row[7]),
+            score_max=float(row[8])
+        )
 
     def _require_dataset(self, dataset_id: str) -> None:
         row = self._conn.execute(

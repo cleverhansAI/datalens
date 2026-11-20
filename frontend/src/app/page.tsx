@@ -216,9 +216,10 @@ export default function HomePage() {
 
   if (datasetId !== boundPredictionDataset) {
     const savedPredictions = pendingPredictionsRef.current;
-    if (savedPredictions && savedPredictions.dataset_id === datasetId) {
-      setPredictionSettings(settingsFromSession(savedPredictions));
-      setPredictionsCollapsed(false);
+        if (savedPredictions && savedPredictions.dataset_id === datasetId) {
+          const restored = settingsFromSession(savedPredictions);
+          setPredictionSettings({ ...restored, activeRunId: "", visibleRunIds: [] });
+          setPredictionsCollapsed(false);
     } else if (datasetId) {
       setPredictionSettings(defaultPredictionSettings());
       setPredictionsCollapsed(false);
@@ -651,21 +652,17 @@ export default function HomePage() {
     }
     setPredictionSettings((current) => {
       const known = new Set(predictionRuns.map((run) => run.id));
-      const kept = current.visibleRunIds.filter((id) => known.has(id));
-      const added = fresh.map((run) => run.id).filter((id) => !kept.includes(id));
-      const visibleRunIds = kept.length > 0 || added.length > 0
-        ? [...kept, ...added]
-        : predictionRuns.map((run) => run.id);
-      const activeRunId = known.has(current.activeRunId)
-        ? current.activeRunId
-        : (added[added.length - 1] ?? predictionRuns[0].id);
+      const activeRunId = known.has(current.activeRunId) ? current.activeRunId : "";
+      const visibleRunIds = activeRunId ? [activeRunId] : [];
+      const compareRunId = current.compareRunId && known.has(current.compareRunId) ? current.compareRunId : "";
       const unchanged = activeRunId === current.activeRunId
+        && compareRunId === current.compareRunId
         && visibleRunIds.length === current.visibleRunIds.length
         && visibleRunIds.every((id, index) => id === current.visibleRunIds[index]);
       if (unchanged) {
         return current;
       }
-      return { ...current, activeRunId, visibleRunIds };
+      return { ...current, activeRunId, visibleRunIds, compareRunId };
     });
     if (fresh.length > 0) {
       setPredictionsCollapsed(false);
@@ -928,10 +925,12 @@ export default function HomePage() {
           }
           setPredictionRuns(nextRuns);
           if (run?.id) {
+            const importedId = run.id;
             setPredictionSettings((current) => ({
               ...current,
-              activeRunId: run.id ?? current.activeRunId,
-              visibleRunIds: Array.from(new Set([...current.visibleRunIds, run.id as string]))
+              activeRunId: importedId,
+              visibleRunIds: [importedId],
+              compareRunId: current.compareRunId === importedId ? "" : current.compareRunId
             }));
           }
           setPredictionPath("");
@@ -976,6 +975,18 @@ export default function HomePage() {
     try {
       await api.deletePredictionRun(datasetId, runId);
       setPredictionRuns(await api.listPredictionRuns(datasetId));
+      setPredictionSettings((current) => {
+        if (current.activeRunId !== runId && current.compareRunId !== runId && !current.visibleRunIds.includes(runId)) {
+          return current;
+        }
+        const activeRunId = current.activeRunId === runId ? "" : current.activeRunId;
+        return {
+          ...current,
+          activeRunId,
+          visibleRunIds: activeRunId ? current.visibleRunIds.filter((id) => id !== runId) : [],
+          compareRunId: current.compareRunId === runId ? "" : current.compareRunId
+        };
+      });
       setMessage("Removed prediction run");
     } catch (error) {
       setMessage(String(error));
@@ -1221,6 +1232,13 @@ export default function HomePage() {
     }
   }, [savedViews]);
 
+  const activePredictionRun = predictionRuns.find((run) => run.id === predictionSettings.activeRunId) ?? null;
+  const predictionsSummary =
+    predictionRuns.length > 0
+      ? `${predictionRuns.length} saved prediction${predictionRuns.length === 1 ? "" : "s"}${
+          activePredictionRun ? ` · ${activePredictionRun.name} open` : ""
+        }`
+      : "No saved predictions";
   const activeEmbeddingRun = embeddingRuns.find((run) => run.id === activeEmbeddingRunId) ?? null;
   const embeddingsSummary =
     embeddingRuns.length > 0
@@ -1600,11 +1618,7 @@ export default function HomePage() {
             >
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Predictions</h2>
-                <p className="mt-1 text-sm text-slate-400">
-                  {predictionRuns.length > 0
-                    ? `${predictionRuns.length} run${predictionRuns.length === 1 ? "" : "s"} loaded`
-                    : "Compare detection runs against the loaded ground truth."}
-                </p>
+                <p className="mt-1 text-sm text-slate-400">{predictionsSummary}</p>
               </div>
               <ChevronButton collapsed={predictionsCollapsed} />
             </button>
@@ -2666,7 +2680,7 @@ function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun
   }
   return {
     active_run_id: settings.activeRunId,
-    visible_run_ids: settings.visibleRunIds.length > 0 ? settings.visibleRunIds : runs.map((run) => run.id),
+    visible_run_ids: settings.visibleRunIds.length > 0 ? settings.visibleRunIds : [settings.activeRunId],
     score_threshold: settings.scoreThreshold,
     iou_threshold: settings.iouThreshold,
     ignored_classes: settings.ignoredText.split(",").map((value) => value.trim()).filter(Boolean),

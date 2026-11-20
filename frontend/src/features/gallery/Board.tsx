@@ -394,6 +394,25 @@ function ImageDetailModal({
       }))
       .sort((left, right) => right.count - left.count || left.className.localeCompare(right.className));
   }, [annotations]);
+  const predictionClassGroups = useMemo(() => {
+    const grouped = new Map<string, PredictionBox[]>();
+    for (const box of predictions) {
+      const current = grouped.get(box.class_name) ?? [];
+      current.push(box);
+      grouped.set(box.class_name, current);
+    }
+    return Array.from(grouped.entries())
+      .map(([className, boxes]) => ({
+        className,
+        count: boxes.length,
+        boxes
+      }))
+      .sort((left, right) => right.count - left.count || left.className.localeCompare(right.className));
+  }, [predictions]);
+  const predictionRunCount = useMemo(
+    () => new Set(predictions.map((box) => box.run_id)).size,
+    [predictions]
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -680,13 +699,22 @@ function ImageDetailModal({
               )}
             </div>
             <h4 className="mt-4 panel-title text-sm font-semibold">Predictions</h4>
+            <p className="mt-2 text-xs text-slate-500">Expand a class to inspect the predicted boxes for that label.</p>
             <div className="mt-3 space-y-3">
-              {predictions.length > 0 ? (
-                groupPredictions(predictions).map((group) => (
-                  <div key={group.runId} className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-sm">
-                    <div className="font-medium" style={{ color: runColors[group.runId] ?? "#f59e0b" }}>{group.runName}</div>
-                    <div className="mt-2 space-y-2">
-                      {group.boxes.map((box) => {
+              {predictionClassGroups.length > 0 ? (
+                predictionClassGroups.map((group) => (
+                  <details
+                    key={group.className}
+                    className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-sm"
+                  >
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
+                      <span className="font-medium text-amber-200">{group.className}</span>
+                      <span className="rounded-full border border-slate-700 bg-slate-950/80 px-2.5 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400">
+                        {group.count} instance{group.count === 1 ? "" : "s"}
+                      </span>
+                    </summary>
+                    <div className="mt-3 space-y-2">
+                      {group.boxes.map((box, index) => {
                         const [x, y, width, height] = box.bbox_xywh;
                         const boxKey = predictionKey(box.run_id, box.id);
                         const selected = selectedKey === boxKey;
@@ -698,16 +726,24 @@ function ImageDetailModal({
                             onClick={() => setSelectedKey(boxKey)}
                           >
                             <div className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
-                              {box.class_name} · {box.outcome} · {box.score.toFixed(2)}
+                              Box {index + 1}
+                            </div>
+                            <div className="mt-1 text-xs text-slate-400">
+                              {box.outcome} · score {box.score.toFixed(2)} · IoU {box.iou.toFixed(2)}
                             </div>
                             <div className="mt-1 font-mono text-[11px] text-slate-400">
-                              bbox [{x.toFixed(1)}, {y.toFixed(1)}, {width.toFixed(1)}, {height.toFixed(1)}] · IoU {box.iou.toFixed(2)}
+                              bbox [{x.toFixed(1)}, {y.toFixed(1)}, {width.toFixed(1)}, {height.toFixed(1)}]
                             </div>
+                            {predictionRunCount > 1 ? (
+                              <div className="mt-1 text-xs" style={{ color: runColors[box.run_id] ?? "#f59e0b" }}>
+                                {box.run_name}
+                              </div>
+                            ) : null}
                           </div>
                         );
                       })}
                     </div>
-                  </div>
+                  </details>
                 ))
               ) : (
                 <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-sm text-slate-400">
@@ -939,16 +975,6 @@ function nextBoxKey(hits: string[], current: string | null): string | null {
     return hits[0];
   }
   return hits[(index + 1) % hits.length];
-}
-
-function groupPredictions(predictions: PredictionBox[]) {
-  const groups = new Map<string, { runId: string; runName: string; boxes: PredictionBox[] }>();
-  for (const box of predictions) {
-    const current = groups.get(box.run_id) ?? { runId: box.run_id, runName: box.run_name, boxes: [] };
-    current.boxes.push(box);
-    groups.set(box.run_id, current);
-  }
-  return Array.from(groups.values());
 }
 
 function errorColor(outcome: string): string {

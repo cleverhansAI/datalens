@@ -163,8 +163,27 @@ export function PredictionPanel({
     });
   }
 
+  function selectRun(runId: string) {
+    if (!runId) {
+      update({ activeRunId: "", visibleRunIds: [] });
+      return;
+    }
+    update({
+      activeRunId: runId,
+      visibleRunIds: [runId],
+      compareRunId: settings.compareRunId === runId ? "" : settings.compareRunId
+    });
+  }
+
   return (
     <div className="mt-4 space-y-4">
+      <PredictionRunSelect
+        runs={runs}
+        activeRunId={settings.activeRunId}
+        busy={busy}
+        onSelect={selectRun}
+        onDelete={onDelete}
+      />
       <div className="space-y-2">
         <div className="flex gap-2">
           <input
@@ -189,7 +208,7 @@ export function PredictionPanel({
           onChange={(event) => onNameChange(event.target.value)}
         />
         <button type="button" className="action-button w-full px-3 py-2 text-sm font-medium" onClick={onLoad} disabled={busy || !path.trim()}>
-          {busy ? "Loading predictions..." : "Load predictions"}
+          {busy ? "Loading predictions..." : "Import prediction file"}
         </button>
         {loadTask && loadTask.state !== "done" ? (
           <PredictionLoadProgress
@@ -212,53 +231,6 @@ export function PredictionPanel({
           onClose={() => setBrowsing(false)}
         />
       ) : null}
-      {runs.length > 0 ? (
-        <div className="space-y-2">
-          {runs.map((run, index) => {
-            const color = PREDICTION_RUN_COLORS[index % PREDICTION_RUN_COLORS.length];
-            const visible = settings.visibleRunIds.includes(run.id);
-            return (
-              <div key={run.id} className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <label className="flex min-w-0 items-center gap-2 text-sm text-slate-100">
-                    <input
-                      type="radio"
-                      name="active-prediction-run"
-                      checked={settings.activeRunId === run.id}
-                      onChange={() => update({ activeRunId: run.id })}
-                    />
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                    <span className="truncate">{run.name}</span>
-                  </label>
-                  <button type="button" className="text-xs text-slate-500" onClick={() => onDelete(run.id)}>
-                    Remove
-                  </button>
-                </div>
-                <label className="mt-2 flex items-center gap-2 text-xs text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={visible}
-                    onChange={() => {
-                      const visibleRunIds = visible
-                        ? settings.visibleRunIds.filter((id) => id !== run.id)
-                        : [...settings.visibleRunIds, run.id];
-                      update({ visibleRunIds });
-                    }}
-                  />
-                  Show boxes
-                </label>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  {run.detection_count.toLocaleString()} boxes
-                  {run.unknown_image_count > 0 ? ` · ${run.unknown_image_count.toLocaleString()} unknown images` : ""}
-                  {run.score_min > 0 ? ` · scores ${run.score_min.toFixed(2)}–${run.score_max.toFixed(2)}` : ""}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <p className="text-xs text-slate-500">Load a COCO detection file to draw predictions on the current ground truth.</p>
-      )}
       <label className="block text-xs text-slate-400">
         Score threshold {scoreDraft.toFixed(2)}
         <input
@@ -453,6 +425,166 @@ export function PredictionPanel({
       </div>
     </div>
   );
+}
+
+function PredictionRunSelect({
+  runs,
+  activeRunId,
+  busy,
+  onSelect,
+  onDelete
+}: {
+  runs: PredictionRun[];
+  activeRunId: string;
+  busy: boolean;
+  onSelect: (runId: string) => void;
+  onDelete: (runId: string) => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const activeRun = runs.find((run) => run.id === activeRunId) ?? null;
+  if (menuOpen && runs.length === 0) {
+    setMenuOpen(false);
+  }
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    function closeOnOutside(event: MouseEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function closeOnEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    listRef.current?.scrollIntoView({ block: "nearest" });
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menuOpen]);
+
+  const menuLabel = activeRun
+    ? predictionRunCaption(activeRun)
+    : runs.length === 0
+      ? "No saved predictions"
+      : "No predictions";
+
+  function removeRun(run: PredictionRun) {
+    const label = run.name.trim() || predictionRunCaption(run);
+    if (!window.confirm(`Delete prediction "${label}"?`)) {
+      return;
+    }
+    onDelete(run.id);
+  }
+
+  return (
+    <div className="text-xs text-slate-400" ref={menuRef}>
+      Load predictions
+      <div className="mt-1">
+        <button
+          type="button"
+          className="input-surface flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm disabled:opacity-50"
+          disabled={runs.length === 0 || busy}
+          aria-expanded={menuOpen}
+          aria-haspopup="listbox"
+          onClick={() => setMenuOpen((current) => !current)}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {activeRun ? <PredictionRunDot run={activeRun} runs={runs} /> : null}
+            <span className="min-w-0 truncate">{menuLabel}</span>
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-slate-500">
+            ▾
+          </span>
+        </button>
+        {menuOpen ? (
+          <div
+            ref={listRef}
+            role="listbox"
+            className="mt-1 max-h-72 w-full overflow-auto rounded-xl border border-slate-700 bg-slate-950 py-1 shadow-xl"
+          >
+            <button
+              type="button"
+              role="option"
+              aria-selected={!activeRun}
+              className={`w-full px-3 py-2 text-left text-sm hover:bg-slate-800 ${
+                !activeRun ? "text-cyan-200" : "text-slate-200"
+              }`}
+              onClick={() => {
+                setMenuOpen(false);
+                if (activeRun) {
+                  onSelect("");
+                }
+              }}
+            >
+              No predictions
+            </button>
+            {runs.map((run) => {
+              const caption = predictionRunCaption(run);
+              const selected = run.id === activeRunId;
+              return (
+                <div key={run.id} role="option" aria-selected={selected} className="flex items-stretch">
+                  <button
+                    type="button"
+                    className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-slate-800 ${
+                      selected ? "text-cyan-200" : "text-slate-200"
+                    }`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSelect(run.id);
+                    }}
+                  >
+                    <PredictionRunDot run={run} runs={runs} />
+                    <span className="min-w-0 truncate">{caption}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="shrink-0 px-3 text-base font-semibold leading-none text-red-500 hover:bg-red-950/50 hover:text-red-400"
+                    aria-label={`Delete ${caption}`}
+                    onClick={() => removeRun(run)}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function PredictionRunDot({ run, runs }: { run: PredictionRun; runs: PredictionRun[] }) {
+  const index = Math.max(0, runs.findIndex((candidate) => candidate.id === run.id));
+  const color = PREDICTION_RUN_COLORS[index % PREDICTION_RUN_COLORS.length];
+  return <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />;
+}
+
+function predictionRunCaption(run: PredictionRun): string {
+  const count = `${run.detection_count.toLocaleString()} boxes`;
+  const scores = run.score_max > 0 || run.score_min > 0
+    ? `scores ${run.score_min.toFixed(2)}–${run.score_max.toFixed(2)}`
+    : "";
+  const unknown = run.unknown_image_count > 0 ? `${run.unknown_image_count.toLocaleString()} unknown images` : "";
+  const detail = [formatPredictionRunTime(run.created_at), count, scores, unknown].filter((part) => part.length > 0).join(" · ");
+  const name = run.name.trim();
+  return name ? `${name} · ${detail}` : detail;
+}
+
+function formatPredictionRunTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 type SizeRange = { min: number; max: number };

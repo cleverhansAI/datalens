@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import { StatsPanels } from "@/features/dashboards/StatsPanels";
 import { EmbeddingMap } from "@/features/embeddings/EmbeddingMap";
@@ -1345,7 +1346,7 @@ export default function HomePage() {
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Mission Controls</h2>
                 <p className="mt-1 text-sm text-slate-400">
-                  Server-backed dataset and saved view controls.
+                  Load a dataset, switch the active one, and manage saved views.
                 </p>
               </div>
               <ChevronButton collapsed={missionControlsCollapsed} />
@@ -1364,6 +1365,21 @@ export default function HomePage() {
                     </option>
                   ))}
                 </select>
+                <LoadDatasetControl
+                  suggestedPath={activeDataset?.source_uri ?? ""}
+                  onLoaded={(dataset) => {
+                    setDatasets((current) => {
+                      const index = current.findIndex((item) => item.id === dataset.id);
+                      if (index >= 0) {
+                        const next = current.slice();
+                        next[index] = dataset;
+                        return next;
+                      }
+                      return [...current, dataset];
+                    });
+                    setDatasetId(dataset.id);
+                  }}
+                />
                 <select
                   className="input-surface w-full px-3 py-2"
                   value={groupBy}

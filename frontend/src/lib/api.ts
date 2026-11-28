@@ -340,6 +340,15 @@ export const api = {
     request<SessionState>("/session", { method: "PUT", body: JSON.stringify(payload) }),
   createDataset: (payload: unknown) =>
     request<Dataset>("/datasets", { method: "POST", body: JSON.stringify(payload) }),
+  createDatasetAsync: (name: string, cocoJsonPath: string, imageRoot?: string | null) =>
+    request<TaskStatus>("/datasets/async", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        coco_json_path: cocoJsonPath,
+        storage: { protocol: "file", image_root: imageRoot || null, options: {} }
+      })
+    }),
   queryView: (datasetId: string, payload: ViewQueryRequest | ViewSpec) =>
     request<ViewResult>(`/views/${datasetId}/query`, { method: "POST", body: JSON.stringify(payload) }),
   listSavedViews: (datasetId: string) => request<SavedView[]>(`/views/${datasetId}/saved`),

@@ -86,16 +86,30 @@ def _import_dataset(coco_json: str, image_root: str | None, dataset_name: str | 
     source = str(Path(coco_json).expanduser().resolve())
     root = str(Path(image_root).expanduser().resolve()) if image_root else None
     name = dataset_name or Path(source).stem
+    started = time.time()
+    shown = False
+
+    def progress(amount: float, message: str) -> None:
+        nonlocal shown
+        shown = True
+        _render_progress(amount, message, started)
+
     try:
-        return dataset_service.create(
+        dataset = dataset_service.create(
             DatasetCreateRequest(
                 name=name,
                 coco_json_path=source,
                 storage=StorageOptions(protocol="file", image_root=root)
-            )
+            ),
+            progress_callback=progress
         )
     except ValueError as exc:
+        if shown:
+            print()
         raise SystemExit(str(exc)) from exc
+    if shown:
+        print()
+    return dataset
 
 
 def _import_on_running_server(
@@ -113,7 +127,8 @@ def _import_on_running_server(
     root = str(Path(image_root).expanduser().resolve()) if image_root else None
     name = dataset_name or Path(source).stem
     client = DataLensClient(api_base=f"{url}/api/v1")
-    dataset = client.create_dataset(name=name, coco_json_path=source, image_root=root)
+    task = client.create_dataset_async(name=name, coco_json_path=source, image_root=root)
+    dataset = _wait_for_dataset(client, str(task["task_id"]))
     with httpx.Client(timeout=30, trust_env=False) as http:
         response = http.put(
             f"{url}/api/v1/session",
@@ -121,6 +136,37 @@ def _import_on_running_server(
         )
         response.raise_for_status()
     return str(dataset["id"])
+
+
+def _wait_for_dataset(client, task_id: str) -> dict:
+    started = time.time()
+    while True:
+        status = client.get_task(task_id)
+        _render_progress(float(status.get("progress") or 0.0), str(status.get("message") or ""), started)
+        state = status.get("state")
+        if state == "done":
+            print()
+            result = status.get("result")
+            if not isinstance(result, dict):
+                raise SystemExit("Dataset import finished without a result.")
+            return result
+        if state == "failed":
+            print()
+            raise SystemExit(str(status.get("message") or "Dataset import failed."))
+        time.sleep(0.2)
+
+
+def _render_progress(progress: float, message: str, started: float) -> None:
+    bar_width = 32
+    bounded = max(0.0, min(progress, 1.0))
+    filled = int(bar_width * bounded)
+    bar = "#" * filled + "-" * (bar_width - filled)
+    elapsed = int(time.time() - started)
+    print(
+        f"\rLoading dataset [{bar}] {bounded * 100:6.2f}% {message}  {elapsed}s\033[K",
+        end="",
+        flush=True
+    )
 
 
 def _load_predictions_on_server(url: str, dataset_id: str, predictions: list[tuple[str, str]]) -> None:

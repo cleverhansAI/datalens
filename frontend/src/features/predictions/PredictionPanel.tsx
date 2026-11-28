@@ -741,16 +741,22 @@ function Toggle({
   );
 }
 
-function DirectoryBrowser({
+export function DirectoryBrowser({
   initialPath,
   datasetPath,
   onSelect,
-  onClose
+  onClose,
+  mode = "file",
+  title = "Choose a JSON file",
+  eyebrow = "Prediction file"
 }: {
   initialPath: string;
   datasetPath: string;
   onSelect: (path: string) => void;
   onClose: () => void;
+  mode?: "file" | "folder";
+  title?: string;
+  eyebrow?: string;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLButtonElement>(null);
@@ -769,7 +775,8 @@ function DirectoryBrowser({
   const datasetDirectory = directoryOf(datasetPath);
   const crumbs = crumbsFor(currentPath);
   const query = filter.trim().toLowerCase();
-  const filtered = query ? entries.filter((entry) => entry.name.toLowerCase().includes(query)) : entries;
+  const visible = mode === "folder" ? entries.filter((entry) => entry.kind === "dir") : entries;
+  const filtered = query ? visible.filter((entry) => entry.name.toLowerCase().includes(query)) : visible;
   const rows: BrowseRow[] = parent ? [{ name: "..", path: parent, kind: "dir", up: true }, ...filtered] : filtered;
   const highlighted = rows.find((row) => row.path === highlight) ?? null;
 
@@ -821,7 +828,9 @@ function DirectoryBrowser({
   useEffect(() => {
     mounted.current = true;
     const typed = initialPath.trim();
-    if (typed) {
+    if (mode === "folder") {
+      void openDirectory(typed || undefined);
+    } else if (typed) {
       const location = pathParent(typed);
       if (location) {
         void openDirectory(location.parent, location.name);
@@ -929,10 +938,15 @@ function DirectoryBrowser({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Prediction file</p>
+            <p className="text-xs uppercase tracking-[0.16em] text-slate-500">{eyebrow}</p>
             <h3 id="prediction-browser-title" className="mt-1 text-lg font-semibold text-slate-100">
-              Choose a JSON file
+              {title}
             </h3>
+            {mode === "folder" ? (
+              <p className="mt-1 max-w-md text-sm text-slate-400">
+                Open a folder to look inside it. Use this folder when it is the one that contains the images.
+              </p>
+            ) : null}
           </div>
           <button type="button" className="action-button-secondary px-3 py-2 text-sm" onClick={onClose}>
             Close
@@ -1021,7 +1035,7 @@ function DirectoryBrowser({
           {error ? <p className="p-3 text-sm text-rose-300">{error}</p> : null}
           {!loading && !error && filtered.length === 0 ? (
             <p className="p-3 text-sm text-slate-400">
-              {query ? `Nothing matches "${filter.trim()}".` : "No folders or JSON files here."}
+              {query ? `Nothing matches "${filter.trim()}".` : mode === "folder" ? "No folders here." : "No folders or JSON files here."}
             </p>
           ) : null}
           <ul>
@@ -1062,15 +1076,29 @@ function DirectoryBrowser({
         </div>
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="min-w-0 truncate font-mono text-xs text-slate-400">
-            {highlighted && highlighted.kind === "file" ? highlighted.path : "Select a JSON file"}
+            {mode === "folder"
+              ? currentPath || "Open the image folder"
+              : highlighted && highlighted.kind === "file"
+                ? highlighted.path
+                : "Select a JSON file"}
           </p>
           <button
             type="button"
             className="action-button shrink-0 px-3 py-2 text-sm font-medium disabled:opacity-40"
-            disabled={!highlighted || highlighted.kind !== "file"}
-            onClick={() => highlighted && highlighted.kind === "file" && onSelect(highlighted.path)}
+            disabled={mode === "folder" ? !currentPath || loading : !highlighted || highlighted.kind !== "file"}
+            onClick={() => {
+              if (mode === "folder") {
+                if (currentPath) {
+                  onSelect(currentPath);
+                }
+                return;
+              }
+              if (highlighted && highlighted.kind === "file") {
+                onSelect(highlighted.path);
+              }
+            }}
           >
-            Use this file
+            {mode === "folder" ? "Use this folder" : "Use this file"}
           </button>
         </div>
       </div>

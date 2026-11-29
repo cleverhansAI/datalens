@@ -127,7 +127,7 @@ function LoadDatasetDialog({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Mission Controls</p>
+            <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Dataset</p>
             <h3 id="load-dataset-title" className="mt-1 text-lg font-semibold text-slate-100">
               Load new dataset
             </h3>

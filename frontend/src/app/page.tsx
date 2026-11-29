@@ -70,11 +70,10 @@ export default function HomePage() {
   const [density, setDensity] = useState<GalleryDensity>("comfortable");
   const [bboxWidthRange, setBboxWidthRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
   const [bboxHeightRange, setBboxHeightRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
-  const [sessionSummaryCollapsed, setSessionSummaryCollapsed] = useState<boolean>(true);
-  const [currentViewCollapsed, setCurrentViewCollapsed] = useState<boolean>(true);
-  const [missionControlsCollapsed, setMissionControlsCollapsed] = useState<boolean>(true);
+  const [datasetPanelCollapsed, setDatasetPanelCollapsed] = useState<boolean>(true);
+  const [viewCollapsed, setViewCollapsed] = useState<boolean>(true);
   const [filtersCollapsed, setFiltersCollapsed] = useState<boolean>(true);
-  const [predictionsCollapsed, setPredictionsCollapsed] = useState<boolean>(false);
+  const [predictionsCollapsed, setPredictionsCollapsed] = useState<boolean>(true);
   const [boundPredictionDataset, setBoundPredictionDataset] = useState<string | null>(null);
   const [predictionRuns, setPredictionRuns] = useState<PredictionRun[]>([]);
   const [predictionSettings, setPredictionSettings] = useState<PredictionSettings>(defaultPredictionSettings);
@@ -220,10 +219,10 @@ export default function HomePage() {
         if (savedPredictions && savedPredictions.dataset_id === datasetId) {
           const restored = settingsFromSession(savedPredictions);
           setPredictionSettings({ ...restored, activeRunId: "", visibleRunIds: [] });
-          setPredictionsCollapsed(false);
+          setPredictionsCollapsed(!(savedPredictions.active_run_id || savedPredictions.visible_run_ids.length > 0));
     } else if (datasetId) {
       setPredictionSettings(defaultPredictionSettings());
-      setPredictionsCollapsed(false);
+      setPredictionsCollapsed(true);
       if (savedPredictions) {
         pendingPredictionsRef.current = null;
       }
@@ -598,6 +597,7 @@ export default function HomePage() {
           }
           predictionRunsReady.current = true;
           setPredictionRuns(nextPredictionRuns);
+          setPredictionsCollapsed(nextPredictionRuns.length === 0);
         } catch (e) {
           if (!cancelled) {
             setMessage(String(e));
@@ -640,7 +640,11 @@ export default function HomePage() {
   }, [datasetId]);
 
   useEffect(() => {
+    if (!predictionRunsReady.current) {
+      return;
+    }
     if (predictionRuns.length === 0) {
+      setPredictionsCollapsed(true);
       return;
     }
     const seen = seenPredictionRunIds.current;
@@ -1270,66 +1274,6 @@ export default function HomePage() {
       <div className="grid flex-1 items-start gap-6 xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]">
         <aside className="space-y-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto xl:pr-2">
           <section className="card p-4">
-            <button
-              type="button"
-              className="collapse-toggle"
-              onClick={() => setSessionSummaryCollapsed((current) => !current)}
-            >
-              <div className="min-w-0 flex-1">
-                <h2 className="panel-title text-sm font-semibold">Session</h2>
-                <p className="mt-1 text-sm text-slate-400">
-                  Active dataset, current view, and page status.
-                </p>
-              </div>
-              <ChevronButton collapsed={sessionSummaryCollapsed} />
-            </button>
-            {!sessionSummaryCollapsed ? (
-              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3">
-                <dl className="space-y-2 text-sm">
-                  <CompactStatRow
-                    label="Dataset"
-                    value={activeDataset ? activeDataset.name : "Select a dataset"}
-                    accentClassName="text-cyan-200"
-                  />
-                  <CompactStatRow
-                    label="View"
-                    value={activeSavedView ? activeSavedView.name : hasActiveViewFilters ? "Custom filtered view" : "Full dataset view"}
-                  />
-                  <CompactStatRow
-                    label="Embedding"
-                    value={
-                      activeEmbeddingRun
-                        ? embeddingRunName(activeEmbeddingRun) || formatEmbeddingRunCaption(activeEmbeddingRun, savedViews)
-                        : "None"
-                    }
-                    accentClassName="text-cyan-200"
-                  />
-                  <CompactStatRow label="Status" value={currentViewStatusLabel} accentClassName="text-emerald-200" />
-                </dl>
-              </div>
-            ) : null}
-          </section>
-          <CurrentViewPanel
-            title={currentViewTitle}
-            datasetName={activeDataset?.name ?? null}
-            savedViewName={activeSavedView?.name ?? null}
-            summaryParts={currentViewSummary}
-            imageCount={galleryEmbeddingIds ? embeddingGallery?.total ?? galleryEmbeddingIds.length : view?.total ?? 0}
-            annotationCount={galleryEmbeddingIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
-            statusLabel={currentViewStatusLabel}
-            avgWidth={currentViewMetrics.avgWidth}
-            avgHeight={currentViewMetrics.avgHeight}
-            avgAspectRatio={currentViewMetrics.avgAspectRatio}
-            embeddingSelectionCount={embeddingSelection.length}
-            collapsed={currentViewCollapsed}
-            onToggle={() => setCurrentViewCollapsed((current) => !current)}
-            onClearEmbeddingFocus={clearEmbeddingFocus}
-            onExportCurrentView={exportCurrentView}
-            onResetToFullDatasetView={resetToFullDatasetView}
-            onSaveCurrentView={saveCurrentView}
-            onUpdateSavedView={activeSavedView ? updateCurrentSavedView : undefined}
-          />
-          <section className="card p-4">
             {datasetsLoading && datasets.length === 0 ? (
               <div className="mb-3">
                 <div className="mb-1 text-sm text-slate-300">Ingesting dataset, waiting for first records...</div>
@@ -1341,17 +1285,17 @@ export default function HomePage() {
             <button
               type="button"
               className="collapse-toggle"
-              onClick={() => setMissionControlsCollapsed((current) => !current)}
+              onClick={() => setDatasetPanelCollapsed((current) => !current)}
             >
               <div className="min-w-0 flex-1">
-                <h2 className="panel-title text-sm font-semibold">Mission Controls</h2>
+                <h2 className="panel-title text-sm font-semibold">Dataset</h2>
                 <p className="mt-1 text-sm text-slate-400">
-                  Load a dataset, switch the active one, and manage saved views.
+                  Choose the active dataset or load a new one.
                 </p>
               </div>
-              <ChevronButton collapsed={missionControlsCollapsed} />
+              <ChevronButton collapsed={datasetPanelCollapsed} />
             </button>
-            {!missionControlsCollapsed ? (
+            {!datasetPanelCollapsed ? (
               <div className="mt-4 space-y-3">
                 <select
                   className="input-surface w-full px-3 py-2"
@@ -1380,57 +1324,63 @@ export default function HomePage() {
                     setDatasetId(dataset.id);
                   }}
                 />
-                <select
-                  className="input-surface w-full px-3 py-2"
-                  value={groupBy}
-                  onChange={(e) => setGroupBy(e.target.value as GroupByValue)}
-                >
-                  <option value="directory">Group: directory</option>
-                  <option value="class">Group: class</option>
-                  <option value="image_size_bucket">Group: image size</option>
-                </select>
-                <select
-                  className="input-surface w-full px-3 py-2"
-                  value={selectedSavedViewId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    if (!nextId) {
-                      setSelectedSavedViewId("");
-                      return;
-                    }
-                    loadSavedView(nextId);
-                  }}
-                  disabled={!datasetId || savedViewsLoading}
-                >
-                  <option value="">{savedViewsLoading ? "Loading saved views..." : "Custom / unsaved view"}</option>
-                  {savedViews.map((savedView) => (
-                    <option key={savedView.id} value={savedView.id}>
-                      {savedView.name}
-                    </option>
-                  ))}
-                </select>
-                <button className="action-button w-full px-3 py-2 font-medium" onClick={() => void loadView()}>
-                  Reload Current View
-                </button>
-                <div className="grid grid-cols-1 gap-2">
-                  <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={saveCurrentView}>
-                    Save Current View
-                  </button>
-                  {activeSavedView ? (
-                    <>
-                      <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={renameSavedView}>
-                        Rename Saved View
-                      </button>
-                      <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={deleteActiveSavedView}>
-                        Delete Saved View
-                      </button>
-                    </>
-                  ) : null}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                  <dl className="space-y-2 text-sm">
+                    <CompactStatRow
+                      label="View"
+                      value={activeSavedView ? activeSavedView.name : hasActiveViewFilters ? "Custom filtered view" : "Full dataset view"}
+                    />
+                    <CompactStatRow
+                      label="Embedding"
+                      value={
+                        activeEmbeddingRun
+                          ? embeddingRunName(activeEmbeddingRun) || formatEmbeddingRunCaption(activeEmbeddingRun, savedViews)
+                          : "None"
+                      }
+                      accentClassName="text-cyan-200"
+                    />
+                    <CompactStatRow label="Status" value={currentViewStatusLabel} accentClassName="text-emerald-200" />
+                  </dl>
                 </div>
               </div>
             ) : null}
           </section>
-
+          <ViewPanel
+            title={currentViewTitle}
+            datasetName={activeDataset?.name ?? null}
+            savedViewName={activeSavedView?.name ?? null}
+            summaryParts={currentViewSummary}
+            imageCount={galleryEmbeddingIds ? embeddingGallery?.total ?? galleryEmbeddingIds.length : view?.total ?? 0}
+            annotationCount={galleryEmbeddingIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
+            statusLabel={currentViewStatusLabel}
+            avgWidth={currentViewMetrics.avgWidth}
+            avgHeight={currentViewMetrics.avgHeight}
+            avgAspectRatio={currentViewMetrics.avgAspectRatio}
+            embeddingSelectionCount={embeddingSelection.length}
+            collapsed={viewCollapsed}
+            groupBy={groupBy}
+            savedViews={savedViews}
+            selectedSavedViewId={selectedSavedViewId}
+            savedViewsDisabled={!datasetId || savedViewsLoading}
+            savedViewsLoading={savedViewsLoading}
+            onToggle={() => setViewCollapsed((current) => !current)}
+            onGroupByChange={setGroupBy}
+            onSavedViewChange={(nextId) => {
+              if (!nextId) {
+                setSelectedSavedViewId("");
+                return;
+              }
+              loadSavedView(nextId);
+            }}
+            onReloadView={() => void loadView()}
+            onClearEmbeddingFocus={clearEmbeddingFocus}
+            onExportCurrentView={exportCurrentView}
+            onResetToFullDatasetView={resetToFullDatasetView}
+            onSaveCurrentView={saveCurrentView}
+            onUpdateSavedView={activeSavedView ? updateCurrentSavedView : undefined}
+            onRenameSavedView={activeSavedView ? renameSavedView : undefined}
+            onDeleteSavedView={activeSavedView ? deleteActiveSavedView : undefined}
+          />
           <section className="card p-4">
             <button
               type="button"
@@ -1802,7 +1752,7 @@ function DensityToggle({
   );
 }
 
-function CurrentViewPanel({
+function ViewPanel({
   title,
   datasetName,
   savedViewName,
@@ -1815,12 +1765,22 @@ function CurrentViewPanel({
   avgAspectRatio,
   embeddingSelectionCount,
   collapsed,
+  groupBy,
+  savedViews,
+  selectedSavedViewId,
+  savedViewsDisabled,
+  savedViewsLoading,
   onToggle,
+  onGroupByChange,
+  onSavedViewChange,
+  onReloadView,
   onClearEmbeddingFocus,
   onExportCurrentView,
   onResetToFullDatasetView,
   onSaveCurrentView,
-  onUpdateSavedView
+  onUpdateSavedView,
+  onRenameSavedView,
+  onDeleteSavedView
 }: {
   title: string;
   datasetName: string | null;
@@ -1834,12 +1794,22 @@ function CurrentViewPanel({
   avgAspectRatio: number;
   embeddingSelectionCount: number;
   collapsed: boolean;
+  groupBy: GroupByValue;
+  savedViews: SavedView[];
+  selectedSavedViewId: string;
+  savedViewsDisabled: boolean;
+  savedViewsLoading: boolean;
   onToggle: () => void;
+  onGroupByChange: (value: GroupByValue) => void;
+  onSavedViewChange: (savedViewId: string) => void;
+  onReloadView: () => void;
   onClearEmbeddingFocus: () => void;
   onExportCurrentView: () => void;
   onResetToFullDatasetView: () => void;
   onSaveCurrentView: () => void;
   onUpdateSavedView?: () => void;
+  onRenameSavedView?: () => void;
+  onDeleteSavedView?: () => void;
 }) {
   return (
     <section className="card p-4">
@@ -1849,9 +1819,9 @@ function CurrentViewPanel({
         onClick={onToggle}
       >
         <div className="min-w-0 flex-1">
-          <h2 className="panel-title text-sm font-semibold">Current View</h2>
+          <h2 className="panel-title text-sm font-semibold">View</h2>
           <p className="mt-1 text-sm text-slate-400">
-            Counts, view metadata, and quick actions.
+            Counts, grouping, saved views, and view actions.
           </p>
         </div>
         <ChevronButton collapsed={collapsed} />
@@ -1910,18 +1880,53 @@ function CurrentViewPanel({
               <CompactStatRow label="Aspect ratio" value={avgAspectRatio.toFixed(2)} />
             </dl>
           </div>
+          <select
+            className="input-surface w-full px-3 py-2"
+            value={groupBy}
+            onChange={(event) => onGroupByChange(event.target.value as GroupByValue)}
+          >
+            <option value="directory">Group: directory</option>
+            <option value="class">Group: class</option>
+            <option value="image_size_bucket">Group: image size</option>
+          </select>
+          <select
+            className="input-surface w-full px-3 py-2"
+            value={selectedSavedViewId}
+            onChange={(event) => onSavedViewChange(event.target.value)}
+            disabled={savedViewsDisabled}
+          >
+            <option value="">{savedViewsLoading ? "Loading saved views..." : "Custom / unsaved view"}</option>
+            {savedViews.map((savedView) => (
+              <option key={savedView.id} value={savedView.id}>
+                {savedView.name}
+              </option>
+            ))}
+          </select>
           <div className="flex flex-col gap-2">
+            <button className="action-button w-full px-3 py-2 text-sm font-medium" onClick={onReloadView}>
+              Reload Current View
+            </button>
             <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onSaveCurrentView}>
               Save Current View
-            </button>
-            <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onExportCurrentView}>
-              Export Current View (COCO)
             </button>
             {onUpdateSavedView ? (
               <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onUpdateSavedView}>
                 Update Saved View
               </button>
             ) : null}
+            {onRenameSavedView ? (
+              <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onRenameSavedView}>
+                Rename Saved View
+              </button>
+            ) : null}
+            {onDeleteSavedView ? (
+              <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onDeleteSavedView}>
+                Delete Saved View
+              </button>
+            ) : null}
+            <button className="action-button-secondary px-3 py-2 text-sm font-medium" onClick={onExportCurrentView}>
+              Export Current View (COCO)
+            </button>
             <button className="action-button px-3 py-2 text-sm font-medium" onClick={onResetToFullDatasetView}>
               Reset to Full Dataset View
             </button>

@@ -53,7 +53,7 @@ export type ViewResult = {
   total: number;
   total_annotations: number;
   class_distribution: Record<string, number>;
-  groups: { key: string; count: number }[];
+  groups: { key: string; count: number; kind?: "directory" | "class" | "image_size" }[];
   avg_width?: number;
   avg_height?: number;
   avg_aspect_ratio?: number;

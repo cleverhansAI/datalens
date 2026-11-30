@@ -92,6 +92,7 @@ class ViewQueryRequest(BaseModel):
 class GroupCount(BaseModel):
     key: str
     count: int
+    kind: Literal["directory", "class", "image_size"] = "directory"
 
 
 class PredictionBoxRecord(BaseModel):

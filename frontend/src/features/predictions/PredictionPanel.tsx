@@ -3,6 +3,7 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { CloseButton } from "@/components/CloseButton";
 import { api, type BrowseEntry, type BrowsePlace, type PredictionRun, type TaskStatus } from "@/lib/api";
 
 export type PredictionSettings = {
@@ -948,9 +949,7 @@ export function DirectoryBrowser({
               </p>
             ) : null}
           </div>
-          <button type="button" className="action-button-secondary px-3 py-2 text-sm" onClick={onClose}>
-            Close
-          </button>
+          <CloseButton onClick={onClose} />
         </div>
         {places.length > 0 ? (
           <div className="mt-3 flex gap-2 overflow-x-auto pb-1">

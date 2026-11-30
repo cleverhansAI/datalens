@@ -40,9 +40,6 @@ type RangeFilterState = {
 const FALLBACK_BBOX_LIMIT = 1024;
 const FULL_VIEW_PAGE_SIZE = 100000;
 const GALLERY_PAGE_SIZE = 120;
-const DEFAULT_GROUP_BY = "directory";
-type GroupByValue = "directory" | "class" | "image_size_bucket";
-
 export default function HomePage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<string>("");
@@ -64,7 +61,6 @@ export default function HomePage() {
   const [savedViews, setSavedViews] = useState<SavedView[]>([]);
   const [savedViewsLoading, setSavedViewsLoading] = useState<boolean>(false);
   const [selectedSavedViewId, setSelectedSavedViewId] = useState<string>("");
-  const [groupBy, setGroupBy] = useState<GroupByValue>(DEFAULT_GROUP_BY);
   const [directoryFilter, setDirectoryFilter] = useState<string[]>([]);
   const [classFilter, setClassFilter] = useState<string[]>([]);
   const [density, setDensity] = useState<GalleryDensity>("comfortable");
@@ -82,7 +78,7 @@ export default function HomePage() {
   const [predictionName, setPredictionName] = useState("");
   const [predictionBusy, setPredictionBusy] = useState(false);
   const [predictionTask, setPredictionTask] = useState<ApiTaskStatus | null>(null);
-  const [actionsCollapsed, setActionsCollapsed] = useState<boolean>(false);
+  const [embeddingsCollapsed, setEmbeddingsCollapsed] = useState<boolean>(true);
   const [directoryFilterCollapsed, setDirectoryFilterCollapsed] = useState<boolean>(true);
   const [classFilterCollapsed, setClassFilterCollapsed] = useState<boolean>(true);
   const [bboxFiltersCollapsed, setBboxFiltersCollapsed] = useState<boolean>(true);
@@ -99,6 +95,8 @@ export default function HomePage() {
   const pendingPredictionsRef = useRef<PredictionSession | null>(null);
   const seenPredictionRunIds = useRef<Set<string>>(new Set());
   const predictionRunsReady = useRef(false);
+  const seenEmbeddingRunIds = useRef<Set<string>>(new Set());
+  const embeddingRunsReady = useRef(false);
   const projectionCacheRef = useRef<Map<string, EmbeddingPoint[]>>(new Map());
   const embeddingRequestRef = useRef(0);
   const embeddingListRequestRef = useRef(0);
@@ -205,6 +203,9 @@ export default function HomePage() {
     setEmbeddingTaskId(null);
     setEmbeddingTaskStatus(null);
     setEmbeddingJob(null);
+    seenEmbeddingRunIds.current = new Set();
+    embeddingRunsReady.current = false;
+    setEmbeddingsCollapsed(true);
     setPredictionRuns([]);
     seenPredictionRunIds.current = new Set();
     predictionRunsReady.current = false;
@@ -263,13 +264,13 @@ export default function HomePage() {
   const currentViewSpec = useMemo<ViewSpec>(
     () => ({
       filters: buildCurrentFilters(directoryFilter, classFilter, bboxWidthRange, bboxWidthLimit, bboxHeightRange, bboxHeightLimit),
-      group_by: groupBy,
+      group_by: null,
       sort_by: null,
       sort_desc: false,
       page: 1,
       page_size: FULL_VIEW_PAGE_SIZE
     }),
-    [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter, groupBy]
+    [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter]
   );
   const predictionFilter = useMemo(
     () => buildPredictionFilter(predictionSettings, predictionRuns),
@@ -311,8 +312,7 @@ export default function HomePage() {
     return Array.from(names).sort((left, right) => left.localeCompare(right));
   }, [objectStats, predictionSummary]);
   const isViewUpdating = loading;
-  const hasActiveViewFilters =
-    currentViewSpec.filters.length > 0 || currentViewSpec.group_by !== DEFAULT_GROUP_BY;
+  const hasActiveViewFilters = currentViewSpec.filters.length > 0;
   const currentViewTitle = activeSavedView?.name ?? (hasActiveViewFilters ? "Filtered Dataset View" : "Full Dataset View");
   const currentViewSummary = useMemo(() => {
     const parts: string[] = [];
@@ -328,9 +328,6 @@ export default function HomePage() {
     if (!isFullRange(bboxWidthRange, bboxWidthLimit) || !isFullRange(bboxHeightRange, bboxHeightLimit)) {
       parts.push(`Boxes: ${bboxFilterSummary}`);
     }
-    if (groupBy !== DEFAULT_GROUP_BY) {
-      parts.push(`Group by: ${groupBy}`);
-    }
     return parts;
   }, [
     activeSavedView,
@@ -342,8 +339,7 @@ export default function HomePage() {
     classFilter.length,
     classFilterSummary,
     directoryFilter.length,
-    directoryFilterSummary,
-    groupBy
+    directoryFilterSummary
   ]);
   const embeddingImageIds = useMemo(() => {
     if (projection.length === 0) {
@@ -429,7 +425,6 @@ export default function HomePage() {
 
   const applyViewSpec = useCallback(
     (spec: ViewSpec) => {
-      setGroupBy(isGroupByValue(spec.group_by) ? spec.group_by : DEFAULT_GROUP_BY);
       setDirectoryFilter(extractDirectoryFilter(spec.filters));
       setClassFilter(extractClassFilter(spec.filters));
       setBboxWidthRange(extractRangeFromFilters(spec.filters, "bbox_width", bboxWidthLimit));
@@ -707,9 +702,32 @@ export default function HomePage() {
       return null;
     }
     const done = runs.filter((run) => run.status === "done");
+    for (const run of done) {
+      seenEmbeddingRunIds.current.add(run.id);
+    }
+    embeddingRunsReady.current = true;
     setEmbeddingRuns(done);
+    setEmbeddingsCollapsed(done.length === 0);
     return done;
   }, []);
+
+  useEffect(() => {
+    if (!embeddingRunsReady.current) {
+      return;
+    }
+    if (embeddingRuns.length === 0) {
+      setEmbeddingsCollapsed(true);
+      return;
+    }
+    const seen = seenEmbeddingRunIds.current;
+    const fresh = embeddingRuns.filter((run) => !seen.has(run.id));
+    for (const run of embeddingRuns) {
+      seen.add(run.id);
+    }
+    if (fresh.length > 0) {
+      setEmbeddingsCollapsed(false);
+    }
+  }, [embeddingRuns]);
 
   const showEmbeddingRun = useCallback(async (runId: string, options?: { quiet?: boolean }) => {
     followLatestEmbeddingRef.current = false;
@@ -811,6 +829,7 @@ export default function HomePage() {
             setActiveEmbeddingRunId(runId);
             setEmbeddingSelection([]);
             setProjection(projectionResult.points);
+            setEmbeddingsCollapsed(false);
             followLatestEmbeddingRef.current = false;
             const imageCount = extractImageCount(nextStatus.result);
             setMessage(
@@ -1167,7 +1186,6 @@ export default function HomePage() {
     setSelectedSavedViewId("");
     setDirectoryFilter([]);
     setClassFilter([]);
-    setGroupBy(DEFAULT_GROUP_BY);
     setBboxWidthRange({ min: 0, max: bboxWidthLimit });
     setBboxHeightRange({ min: 0, max: bboxHeightLimit });
     setEmbeddingSelection([]);
@@ -1255,24 +1273,21 @@ export default function HomePage() {
       : "No saved embeddings";
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-[1920px] flex-col px-4 py-6 sm:px-6 xl:px-8">
-      <header className="mb-4 overflow-hidden rounded-[28px] border border-cyan-950/80 bg-slate-950/80 p-6 shadow-[0_24px_80px_rgba(2,6,23,0.45)] backdrop-blur-xl">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-4xl font-bold text-slate-50">DataLens</h1>
-            <p className="mt-2 max-w-2xl text-sm text-slate-400">
-              Inspect datasets, filter views, save views, and run embeddings.
+    <main className="mx-auto flex h-dvh w-full max-w-[1920px] flex-col overflow-hidden px-4 sm:px-6 xl:px-8">
+      <header className="z-40 -mx-4 mb-4 shrink-0 border-b border-cyan-950/80 bg-[#020617]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold leading-none text-slate-50">DataLens</h1>
+            <p className="mt-1 truncate text-xs text-slate-400">
+              {activeDataset ? activeDataset.name : "No dataset loaded"}
             </p>
           </div>
-          <div className="flex min-w-[220px] flex-col items-stretch gap-2">
-            <div className="text-right text-xs uppercase tracking-[0.18em] text-slate-500">Gallery density</div>
-            <DensityToggle density={density} onChange={setDensity} />
-          </div>
+          <DensityToggle density={density} onChange={setDensity} />
         </div>
       </header>
 
-      <div className="grid flex-1 items-start gap-6 xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]">
-        <aside className="space-y-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto xl:pr-2">
+      <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto pb-4 xl:grid-cols-[312px_minmax(0,1fr)] xl:grid-rows-1 xl:overflow-hidden 2xl:grid-cols-[332px_minmax(0,1fr)]">
+        <aside className="sidebar-scroll space-y-4 xl:min-h-0 xl:pr-2">
           <section className="card p-4">
             {datasetsLoading && datasets.length === 0 ? (
               <div className="mb-3">
@@ -1358,13 +1373,11 @@ export default function HomePage() {
             avgAspectRatio={currentViewMetrics.avgAspectRatio}
             embeddingSelectionCount={embeddingSelection.length}
             collapsed={viewCollapsed}
-            groupBy={groupBy}
             savedViews={savedViews}
             selectedSavedViewId={selectedSavedViewId}
             savedViewsDisabled={!datasetId || savedViewsLoading}
             savedViewsLoading={savedViewsLoading}
             onToggle={() => setViewCollapsed((current) => !current)}
-            onGroupByChange={setGroupBy}
             onSavedViewChange={(nextId) => {
               if (!nextId) {
                 setSelectedSavedViewId("");
@@ -1615,15 +1628,15 @@ export default function HomePage() {
             <button
               type="button"
               className="collapse-toggle"
-              onClick={() => setActionsCollapsed((current) => !current)}
+              onClick={() => setEmbeddingsCollapsed((current) => !current)}
             >
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Embeddings</h2>
                 <p className="mt-1 text-sm text-slate-400">{embeddingsSummary}</p>
               </div>
-              <ChevronButton collapsed={actionsCollapsed} />
+              <ChevronButton collapsed={embeddingsCollapsed} />
             </button>
-            {!actionsCollapsed ? (
+            {!embeddingsCollapsed ? (
               <>
                 <EmbeddingRunSelect
                   runs={embeddingRuns}
@@ -1663,7 +1676,7 @@ export default function HomePage() {
           </section>
         </aside>
 
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
           <section>
             <StatsPanels
               view={view}
@@ -1727,11 +1740,11 @@ function DensityToggle({
   onChange: (density: GalleryDensity) => void;
 }) {
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-1">
-      <div className="grid grid-cols-2 gap-1">
+    <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-0.5">
+      <div className="grid grid-cols-2 gap-0.5">
         <button
           type="button"
-          className={`rounded-xl px-3 py-2 text-xs font-medium uppercase tracking-[0.18em] ${
+          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.14em] ${
             density === "compact" ? "bg-cyan-500/15 text-cyan-200" : "text-slate-500"
           }`}
           onClick={() => onChange("compact")}
@@ -1740,7 +1753,7 @@ function DensityToggle({
         </button>
         <button
           type="button"
-          className={`rounded-xl px-3 py-2 text-xs font-medium uppercase tracking-[0.18em] ${
+          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.14em] ${
             density === "comfortable" ? "bg-emerald-500/15 text-emerald-200" : "text-slate-500"
           }`}
           onClick={() => onChange("comfortable")}
@@ -1765,13 +1778,11 @@ function ViewPanel({
   avgAspectRatio,
   embeddingSelectionCount,
   collapsed,
-  groupBy,
   savedViews,
   selectedSavedViewId,
   savedViewsDisabled,
   savedViewsLoading,
   onToggle,
-  onGroupByChange,
   onSavedViewChange,
   onReloadView,
   onClearEmbeddingFocus,
@@ -1794,13 +1805,11 @@ function ViewPanel({
   avgAspectRatio: number;
   embeddingSelectionCount: number;
   collapsed: boolean;
-  groupBy: GroupByValue;
   savedViews: SavedView[];
   selectedSavedViewId: string;
   savedViewsDisabled: boolean;
   savedViewsLoading: boolean;
   onToggle: () => void;
-  onGroupByChange: (value: GroupByValue) => void;
   onSavedViewChange: (savedViewId: string) => void;
   onReloadView: () => void;
   onClearEmbeddingFocus: () => void;
@@ -1821,7 +1830,7 @@ function ViewPanel({
         <div className="min-w-0 flex-1">
           <h2 className="panel-title text-sm font-semibold">View</h2>
           <p className="mt-1 text-sm text-slate-400">
-            Counts, grouping, saved views, and view actions.
+            Counts, saved views, and view actions.
           </p>
         </div>
         <ChevronButton collapsed={collapsed} />
@@ -1880,15 +1889,6 @@ function ViewPanel({
               <CompactStatRow label="Aspect ratio" value={avgAspectRatio.toFixed(2)} />
             </dl>
           </div>
-          <select
-            className="input-surface w-full px-3 py-2"
-            value={groupBy}
-            onChange={(event) => onGroupByChange(event.target.value as GroupByValue)}
-          >
-            <option value="directory">Group: directory</option>
-            <option value="class">Group: class</option>
-            <option value="image_size_bucket">Group: image size</option>
-          </select>
           <select
             className="input-surface w-full px-3 py-2"
             value={selectedSavedViewId}
@@ -2173,8 +2173,7 @@ function embeddingRunViewLabel(run: RunRecord, savedViews: SavedView[]): string 
     }
   }
   const filters = run.view_spec?.filters ?? [];
-  const groupBy = run.view_spec?.group_by;
-  if (filters.length === 0 && (!groupBy || groupBy === DEFAULT_GROUP_BY)) {
+  if (filters.length === 0) {
     return "Full dataset";
   }
   return "Custom view";
@@ -2534,7 +2533,8 @@ function extractRangeFromFilters(filters: ViewFilter[], field: "bbox_width" | "b
 }
 
 function areViewSpecsEqual(left: ViewSpec, right: ViewSpec): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  const withoutGrouping = (spec: ViewSpec) => JSON.stringify({ ...spec, group_by: null });
+  return withoutGrouping(left) === withoutGrouping(right);
 }
 
 function appendGalleryPage(current: ViewResult, next: ViewResult): ViewResult {
@@ -2567,7 +2567,7 @@ function emptyEmbeddingGallery(): ViewResult {
     total: 0,
     total_annotations: 0,
     class_distribution: {},
-    groups: [{ key: "images", count: 0 }],
+    groups: [],
     images: [],
     annotations: [],
     predictions: [],
@@ -2598,8 +2598,7 @@ function mergeEmbeddingGalleryPage(current: ViewResult | null, page: ViewResult)
   return {
     ...merged,
     total: page.total,
-    total_annotations: page.total_annotations,
-    groups: [{ key: "images", count: page.total }]
+    total_annotations: page.total_annotations
   };
 }
 
@@ -2641,10 +2640,6 @@ function extractImageCount(result: Record<string, unknown> | null | undefined): 
     return (config as { image_count: number }).image_count;
   }
   return null;
-}
-
-function isGroupByValue(value: string | null | undefined): value is GroupByValue {
-  return value === "directory" || value === "class" || value === "image_size_bucket";
 }
 
 function formatClassFilterSummary(selectedClasses: string[]): string {

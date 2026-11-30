@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { CloseButton } from "@/components/CloseButton";
 import { api, type GtMatch, type PredictionBox, type ViewResult } from "@/lib/api";
 
 type Props = {
@@ -24,6 +25,65 @@ const INITIAL_RENDER_COUNT: Record<GalleryDensity, number> = {
   compact: 120,
   comfortable: 60
 };
+const FIELD_GROUP_SECTIONS: { kind: NonNullable<ViewResult["groups"][number]["kind"]>; label: string }[] = [
+  { kind: "directory", label: "Directories" },
+  { kind: "class", label: "Classes" },
+  { kind: "image_size", label: "Image sizes" }
+];
+
+function ImageFieldGroups({ view }: { view: ViewResult }) {
+  const hasKinds = view.groups.some((group) => group.kind);
+  if (!hasKinds) {
+    if (view.groups.length === 0) {
+      return null;
+    }
+    return (
+      <div className="mt-2 flex flex-wrap gap-2 text-sm">
+        {view.groups.map((group) => (
+          <span
+            key={group.key}
+            className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 font-medium text-cyan-200"
+          >
+            {group.key} - {group.count}
+          </span>
+        ))}
+      </div>
+    );
+  }
+  const classTotal = Object.keys(view.class_distribution ?? {}).length;
+  const shownClasses = view.groups.filter((group) => group.kind === "class").length;
+  const hiddenClasses = Math.max(0, classTotal - shownClasses);
+  return (
+    <div className="mt-3 space-y-2">
+      {FIELD_GROUP_SECTIONS.map((section) => {
+        const items = view.groups.filter((group) => group.kind === section.kind);
+        if (items.length === 0) {
+          return null;
+        }
+        return (
+          <div key={section.kind} className="grid grid-cols-[9rem_minmax(0,1fr)] items-start gap-x-3 text-sm">
+            <span className="pt-1 text-[11px] uppercase tracking-[0.16em] text-slate-500">{section.label}</span>
+            <div className="flex flex-wrap gap-2">
+              {items.map((group) => (
+                <span
+                  key={`${section.kind}:${group.key}`}
+                  className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 font-medium text-cyan-200"
+                >
+                  {group.key} - {group.count}
+                </span>
+              ))}
+              {section.kind === "class" && hiddenClasses > 0 ? (
+                <span className="rounded-full border border-slate-700 bg-slate-900/80 px-3 py-1 text-slate-400">
+                  +{hiddenClasses} more
+                </span>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function Board({
   view,
@@ -173,16 +233,7 @@ export function Board({
             Rendering {visibleImages.length} of {view.total} images in this view
           </span>
         </div>
-        <div className="mt-2 flex flex-wrap gap-2 text-sm">
-          {view.groups.map((g) => (
-            <span
-              key={g.key}
-              className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 font-medium text-cyan-200"
-            >
-              {g.key} - {g.count}
-            </span>
-          ))}
-        </div>
+        <ImageFieldGroups view={view} />
       </div>
       <div
         className={
@@ -573,13 +624,7 @@ function ImageDetailModal({
             >
               Next
             </button>
-            <button
-              type="button"
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200"
-              onClick={onClose}
-            >
-              Close
-            </button>
+            <CloseButton onClick={onClose} />
           </div>
         </div>
         <div className="grid h-[calc(95vh-7.5rem)] gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">

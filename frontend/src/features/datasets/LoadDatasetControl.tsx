@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { CloseButton } from "@/components/CloseButton";
 import { DirectoryBrowser } from "@/features/predictions/PredictionPanel";
 import { api, type Dataset, type TaskStatus } from "@/lib/api";
 
@@ -135,9 +136,7 @@ function LoadDatasetDialog({
               Choose a COCO annotations file. Images stay where they are, and the dataset opens in the gallery. A file that was loaded before opens the saved copy.
             </p>
           </div>
-          <button type="button" className="action-button-secondary px-3 py-2 text-sm disabled:opacity-40" disabled={loading} onClick={onClose}>
-            Close
-          </button>
+          <CloseButton disabled={loading} onClick={onClose} />
         </div>
 
         <div className="mt-5 space-y-4">

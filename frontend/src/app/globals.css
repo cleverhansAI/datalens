@@ -96,6 +96,15 @@ body {
   color: #dbeafe;
 }
 
+@media (min-width: 1280px) {
+  .sidebar-scroll {
+    width: calc(100% + 1rem);
+    margin-right: -1rem;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}
+
 .collapse-toggle {
   display: flex;
   width: 100%;

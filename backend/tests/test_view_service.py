@@ -59,9 +59,34 @@ def test_group_by_directory() -> None:
             )
         ]
     )
-    groups = service._group_counts(bundle, bundle.images, bundle.annotations, "directory")
-    assert len(groups) == 2
-    assert {g.key for g in groups} == {"a", "b"}
+    groups = service._group_counts(bundle.images, bundle.annotations)
+    assert [(group.kind, group.key, group.count) for group in groups] == [
+        ("directory", "a", 1),
+        ("directory", "b", 1),
+        ("class", "car", 1),
+        ("class", "person", 1),
+        ("image_size", "small", 2),
+    ]
+
+
+def test_class_groups_keep_the_five_largest() -> None:
+    service = ViewService()
+    images = [ImageRecord(id=1, file_path="/a/x.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0)]
+    annotations = [
+        AnnotationRecord(
+            id=index,
+            image_id=1,
+            class_id=index,
+            class_name=name,
+            bbox_xywh=(0, 0, 10, 10),
+            area=100,
+            aspect_ratio=1.0
+        )
+        for index, name in enumerate(["bus", "car", "truck", "person", "bike", "van"], start=1)
+        for _ in range({"bus": 1, "car": 6, "truck": 5, "person": 4, "bike": 3, "van": 2}[name])
+    ]
+    classes = [group.key for group in service._group_counts(images, annotations) if group.kind == "class"]
+    assert classes == ["car", "truck", "person", "bike", "van"]
 
 
 def test_no_filters_returns_all_annotations() -> None:
@@ -168,7 +193,13 @@ def test_query_preserves_full_view_metadata_when_paginated() -> None:
     assert result.total == 3
     assert result.total_annotations == 3
     assert result.class_distribution == {"car": 2, "person": 1}
-    assert [(group.key, group.count) for group in result.groups] == [("car", 2), ("person", 1)]
+    assert [(group.kind, group.key, group.count) for group in result.groups] == [
+        ("directory", "a", 1),
+        ("directory", "b", 2),
+        ("class", "car", 2),
+        ("class", "person", 1),
+        ("image_size", "small", 3),
+    ]
     assert len(result.images) == 1
     assert len(result.annotations) == 1
 

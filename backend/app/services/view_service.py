@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 
 from app.core.config import settings
 from app.models.schemas import (
@@ -135,7 +135,7 @@ class ViewService:
         images = [by_id[image_id] for image_id in ordered_ids if image_id in by_id]
         image_ids = {image.id for image in images}
         annotations = [ann for ann in view.annotations if ann.image_id in image_ids]
-        groups = self._group_counts(None, images, annotations, spec.group_by)
+        groups = self._group_counts(images, annotations)
         class_distribution = dict(
             sorted(Counter(ann.class_name for ann in annotations).items(), key=lambda item: (-item[1], item[0]))
         )
@@ -179,7 +179,7 @@ class ViewService:
 
         images = [image_by_id[i] for i in image_ids if i in image_by_id]
         images = self._sort_images(images, spec.sort_by, spec.sort_desc)
-        groups = self._group_counts(bundle, images, annotations, spec.group_by)
+        groups = self._group_counts(images, annotations)
         class_distribution = dict(
             sorted(Counter(ann.class_name for ann in annotations).items(), key=lambda item: (-item[1], item[0]))
         )
@@ -255,32 +255,32 @@ class ViewService:
         except AttributeError:
             return images
 
-    def _group_counts(
-        self,
-        bundle: DatasetBundle | None,
-        images,
-        annotations: list[AnnotationRecord],
-        group_by: str | None
-    ) -> list[GroupCount]:
-        if group_by == "directory":
-            counter = Counter(img.directory_name for img in images)
-            return [GroupCount(key=k, count=v) for k, v in sorted(counter.items())]
-        if group_by == "class":
-            counter = Counter(ann.class_name for ann in annotations)
-            return [GroupCount(key=k, count=v) for k, v in sorted(counter.items())]
-        if group_by == "image_size_bucket":
-            buckets = defaultdict(int)
-            for img in images:
-                area = img.width * img.height
-                if area < 512 * 512:
-                    key = "small"
-                elif area < 1280 * 720:
-                    key = "medium"
-                else:
-                    key = "large"
-                buckets[key] += 1
-            return [GroupCount(key=k, count=v) for k, v in sorted(buckets.items())]
-        return []
+    def _group_counts(self, images, annotations: list[AnnotationRecord]) -> list[GroupCount]:
+        directories = Counter(img.directory_name for img in images)
+        directory_groups = [
+            GroupCount(kind="directory", key=key, count=count)
+            for key, count in sorted(directories.items())
+        ]
+        classes = Counter(ann.class_name for ann in annotations)
+        class_groups = [
+            GroupCount(kind="class", key=key, count=count)
+            for key, count in sorted(classes.items(), key=lambda item: (-item[1], item[0]))[:5]
+        ]
+        size_counts = {"small": 0, "medium": 0, "large": 0}
+        for img in images:
+            area = img.width * img.height
+            if area < 512 * 512:
+                size_counts["small"] += 1
+            elif area < 1280 * 720:
+                size_counts["medium"] += 1
+            else:
+                size_counts["large"] += 1
+        size_groups = [
+            GroupCount(kind="image_size", key=key, count=size_counts[key])
+            for key in ("small", "medium", "large")
+            if size_counts[key] > 0
+        ]
+        return directory_groups + class_groups + size_groups
 
 
 view_service = ViewService()

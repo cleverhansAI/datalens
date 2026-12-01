@@ -47,6 +47,14 @@ body {
   background: linear-gradient(90deg, transparent, rgba(34, 197, 94, 0.35), rgba(56, 189, 248, 0.2), transparent);
 }
 
+.card-tight {
+  padding: 0.55rem 0.85rem 0.6rem;
+}
+
+.card-tight::before {
+  margin: -0.55rem -0.85rem 0.35rem;
+}
+
 .panel-title {
   color: #7dd3fc;
   letter-spacing: 0.08em;

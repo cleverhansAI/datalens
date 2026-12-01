@@ -38,11 +38,11 @@ function ImageFieldGroups({ view }: { view: ViewResult }) {
       return null;
     }
     return (
-      <div className="mt-2 flex flex-wrap gap-2 text-sm">
+      <div className="mt-1 flex flex-wrap gap-1 text-xs">
         {view.groups.map((group) => (
           <span
             key={group.key}
-            className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 font-medium text-cyan-200"
+            className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-200"
           >
             {group.key} - {group.count}
           </span>
@@ -54,26 +54,26 @@ function ImageFieldGroups({ view }: { view: ViewResult }) {
   const shownClasses = view.groups.filter((group) => group.kind === "class").length;
   const hiddenClasses = Math.max(0, classTotal - shownClasses);
   return (
-    <div className="mt-3 space-y-2">
+    <div className="mt-1 space-y-1">
       {FIELD_GROUP_SECTIONS.map((section) => {
         const items = view.groups.filter((group) => group.kind === section.kind);
         if (items.length === 0) {
           return null;
         }
         return (
-          <div key={section.kind} className="grid grid-cols-[9rem_minmax(0,1fr)] items-start gap-x-3 text-sm">
-            <span className="pt-1 text-[11px] uppercase tracking-[0.16em] text-slate-500">{section.label}</span>
-            <div className="flex flex-wrap gap-2">
+          <div key={section.kind} className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-x-2 text-xs">
+            <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">{section.label}</span>
+            <div className="flex flex-wrap gap-1">
               {items.map((group) => (
                 <span
                   key={`${section.kind}:${group.key}`}
-                  className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 font-medium text-cyan-200"
+                  className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-200"
                 >
                   {group.key} - {group.count}
                 </span>
               ))}
               {section.kind === "class" && hiddenClasses > 0 ? (
-                <span className="rounded-full border border-slate-700 bg-slate-900/80 px-3 py-1 text-slate-400">
+                <span className="rounded-full border border-slate-700 bg-slate-900/80 px-2 py-0.5 text-slate-400">
                   +{hiddenClasses} more
                 </span>
               ) : null}
@@ -226,10 +226,10 @@ export function Board({
   }
   return (
     <div className="space-y-4">
-      <div className="card p-4">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="panel-title text-sm font-semibold">Image Field</h2>
-          <span className="text-xs uppercase tracking-[0.2em] text-slate-500">
+      <div className="card card-tight">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="panel-title text-xs font-semibold">Image Field</h2>
+          <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">
             Rendering {visibleImages.length} of {view.total} images in this view
           </span>
         </div>

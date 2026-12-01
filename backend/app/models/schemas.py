@@ -95,6 +95,19 @@ class GroupCount(BaseModel):
     kind: Literal["directory", "class", "image_size"] = "directory"
 
 
+class ObjectCountBin(BaseModel):
+    label: str
+    min_count: int
+    max_count: int
+    image_count: int
+
+
+class BoxCenterHeatmap(BaseModel):
+    columns: int = 20
+    rows: int = 12
+    counts: list[int] = Field(default_factory=list)
+
+
 class PredictionBoxRecord(BaseModel):
     id: int
     run_id: str
@@ -121,6 +134,11 @@ class ViewResult(BaseModel):
     total: int
     total_annotations: int = 0
     class_distribution: dict[str, int] = Field(default_factory=dict)
+    size_buckets_per_class: dict[str, dict[str, int]] = Field(default_factory=dict)
+    objects_per_image: list[ObjectCountBin] = Field(default_factory=list)
+    objects_per_image_mean: float = 0
+    objects_per_image_median: float = 0
+    box_centers: BoxCenterHeatmap = Field(default_factory=BoxCenterHeatmap)
     groups: list[GroupCount] = Field(default_factory=list)
     avg_width: float = 0
     avg_height: float = 0

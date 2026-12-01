@@ -49,10 +49,27 @@ export type GtMatch = {
   matched_prediction_id?: number | null;
 };
 
+export type ObjectCountBin = {
+  label: string;
+  min_count: number;
+  max_count: number;
+  image_count: number;
+};
+
+export type ObjectCountFilter = {
+  min: number;
+  max: number;
+};
+
 export type ViewResult = {
   total: number;
   total_annotations: number;
   class_distribution: Record<string, number>;
+  size_buckets_per_class?: Record<string, { small: number; medium: number; large: number }>;
+  objects_per_image?: ObjectCountBin[];
+  objects_per_image_mean?: number;
+  objects_per_image_median?: number;
+  box_centers?: { columns: number; rows: number; counts: number[] };
   groups: { key: string; count: number; kind?: "directory" | "class" | "image_size" }[];
   avg_width?: number;
   avg_height?: number;

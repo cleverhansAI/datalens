@@ -193,6 +193,10 @@ def test_query_preserves_full_view_metadata_when_paginated() -> None:
     assert result.total == 3
     assert result.total_annotations == 3
     assert result.class_distribution == {"car": 2, "person": 1}
+    assert result.size_buckets_per_class == {
+        "car": {"small": 2, "medium": 0, "large": 0},
+        "person": {"small": 1, "medium": 0, "large": 0},
+    }
     assert [(group.kind, group.key, group.count) for group in result.groups] == [
         ("directory", "a", 1),
         ("directory", "b", 2),
@@ -314,3 +318,182 @@ def test_directory_filter_limits_images_and_annotations() -> None:
 
     assert {image.id for image in result.images} == {2, 3}
     assert {annotation.id for annotation in result.annotations} == {2, 3}
+
+
+def test_size_buckets_per_class_follow_coco_areas_and_the_view() -> None:
+    service = ViewService()
+    small_edge = 32.0 * 32.0
+    medium_edge = 96.0 * 96.0
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=2,
+            annotation_count=4
+        ),
+        images=[
+            ImageRecord(id=1, file_path="/a.jpg", directory_name="a", width=1000, height=1000, aspect_ratio=1.0),
+            ImageRecord(id=2, file_path="/b.jpg", directory_name="b", width=1000, height=1000, aspect_ratio=1.0)
+        ],
+        annotations=[
+            AnnotationRecord(id=1, image_id=1, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=small_edge - 1, aspect_ratio=1.0),
+            AnnotationRecord(id=2, image_id=1, class_id=1, class_name="car", bbox_xywh=(0, 0, 40, 40), area=small_edge, aspect_ratio=1.0),
+            AnnotationRecord(id=3, image_id=2, class_id=2, class_name="person", bbox_xywh=(0, 0, 90, 90), area=medium_edge - 1, aspect_ratio=1.0),
+            AnnotationRecord(id=4, image_id=2, class_id=2, class_name="person", bbox_xywh=(0, 0, 100, 100), area=medium_edge, aspect_ratio=1.0)
+        ]
+    )
+
+    full = service._build_full_view(bundle, ViewSpec())
+    assert full.size_buckets_per_class == {
+        "car": {"small": 1, "medium": 1, "large": 0},
+        "person": {"small": 0, "medium": 1, "large": 1},
+    }
+
+    cars = service._build_full_view(
+        bundle,
+        ViewSpec(filters=[FilterClause(field="class", operator="eq", value="car")])
+    )
+    assert list(cars.size_buckets_per_class) == ["car"]
+    assert cars.size_buckets_per_class["car"] == {"small": 1, "medium": 1, "large": 0}
+
+
+def test_objects_per_image_follows_the_view_and_keeps_the_histogram() -> None:
+    service = ViewService()
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=4,
+            annotation_count=5
+        ),
+        images=[
+            ImageRecord(id=1, file_path="/empty.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0),
+            ImageRecord(id=2, file_path="/one.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0),
+            ImageRecord(id=3, file_path="/crowd.jpg", directory_name="b", width=100, height=100, aspect_ratio=1.0),
+            ImageRecord(id=4, file_path="/person.jpg", directory_name="b", width=100, height=100, aspect_ratio=1.0)
+        ],
+        annotations=[
+            AnnotationRecord(id=1, image_id=2, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=2, image_id=3, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=3, image_id=3, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=4, image_id=3, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=5, image_id=4, class_id=2, class_name="person", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0)
+        ]
+    )
+
+    full = service._build_full_view(bundle, ViewSpec())
+    assert [(bin.label, bin.image_count) for bin in full.objects_per_image] == [
+        ("0", 1),
+        ("1", 2),
+        ("2", 0),
+        ("3", 1)
+    ]
+    assert full.objects_per_image_median == 1
+    assert full.objects_per_image_mean == 1.25
+
+    cars = service._build_full_view(
+        bundle,
+        ViewSpec(filters=[FilterClause(field="class", operator="eq", value="car")])
+    )
+    assert [(bin.label, bin.min_count, bin.image_count) for bin in cars.objects_per_image] == [
+        ("1", 1, 1),
+        ("2", 2, 0),
+        ("3", 3, 1)
+    ]
+
+    crowded = service._build_full_view(
+        bundle,
+        ViewSpec(
+            filters=[
+                FilterClause(field="object_count", operator="gte", value=3),
+                FilterClause(field="object_count", operator="lte", value=3)
+            ]
+        )
+    )
+    assert [image.id for image in crowded.images] == [3]
+    assert crowded.total_annotations == 3
+    assert [(bin.label, bin.image_count) for bin in crowded.objects_per_image] == [
+        ("0", 1),
+        ("1", 2),
+        ("2", 0),
+        ("3", 1)
+    ]
+
+
+def test_query_object_count_keeps_histogram_and_pages_images(monkeypatch) -> None:
+    service = ViewService()
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=2,
+            annotation_count=3
+        ),
+        images=[
+            ImageRecord(id=1, file_path="/one.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0),
+            ImageRecord(id=2, file_path="/crowd.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0)
+        ],
+        annotations=[
+            AnnotationRecord(id=1, image_id=1, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=2, image_id=2, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0),
+            AnnotationRecord(id=3, image_id=2, class_id=1, class_name="car", bbox_xywh=(0, 0, 10, 10), area=100, aspect_ratio=1.0)
+        ]
+    )
+    monkeypatch.setattr(view_service_module.repo, "get_dataset_bundle", lambda dataset_id: bundle)
+
+    result = service.query(
+        "d1",
+        ViewSpec(
+            filters=[
+                FilterClause(field="object_count", operator="gte", value=2),
+                FilterClause(field="object_count", operator="lte", value=2)
+            ],
+            page=1,
+            page_size=1
+        )
+    )
+
+    assert result.total == 1
+    assert [image.id for image in result.images] == [2]
+    assert [(item.label, item.image_count) for item in result.objects_per_image] == [("1", 1), ("2", 1)]
+
+
+def test_box_centers_follow_the_view() -> None:
+    service = ViewService()
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=1,
+            annotation_count=2
+        ),
+        images=[
+            ImageRecord(id=1, file_path="/frame.jpg", directory_name="a", width=100, height=100, aspect_ratio=1.0)
+        ],
+        annotations=[
+            AnnotationRecord(id=1, image_id=1, class_id=1, class_name="car", bbox_xywh=(0, 0, 20, 20), area=400, aspect_ratio=1.0),
+            AnnotationRecord(id=2, image_id=1, class_id=2, class_name="person", bbox_xywh=(70, 80, 20, 10), area=200, aspect_ratio=2.0)
+        ]
+    )
+
+    full = service._build_full_view(bundle, ViewSpec())
+    assert full.box_centers.columns == 20
+    assert full.box_centers.rows == 12
+    assert full.box_centers.counts[1 * 20 + 2] == 1
+    assert full.box_centers.counts[10 * 20 + 16] == 1
+    assert sum(full.box_centers.counts) == 2
+
+    cars = service._build_full_view(
+        bundle,
+        ViewSpec(filters=[FilterClause(field="class", operator="eq", value="car")])
+    )
+    assert cars.box_centers.counts[1 * 20 + 2] == 1
+    assert sum(cars.box_centers.counts) == 1

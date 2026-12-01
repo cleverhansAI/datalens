@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { BrandMark } from "@/components/BrandMark";
 import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import { StatsPanels } from "@/features/dashboards/StatsPanels";
@@ -26,6 +27,7 @@ import {
   type RunRecord,
   type SavedView,
   type TaskStatus as ApiTaskStatus,
+  type ObjectCountFilter,
   type ViewFilter,
   type ViewQueryRequest,
   type ViewSpec,
@@ -63,6 +65,7 @@ export default function HomePage() {
   const [selectedSavedViewId, setSelectedSavedViewId] = useState<string>("");
   const [directoryFilter, setDirectoryFilter] = useState<string[]>([]);
   const [classFilter, setClassFilter] = useState<string[]>([]);
+  const [objectCountFilter, setObjectCountFilter] = useState<ObjectCountFilter | null>(null);
   const [density, setDensity] = useState<GalleryDensity>("comfortable");
   const [bboxWidthRange, setBboxWidthRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
   const [bboxHeightRange, setBboxHeightRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
@@ -183,6 +186,7 @@ export default function HomePage() {
   useEffect(() => {
     setDirectoryFilter([]);
     setClassFilter([]);
+    setObjectCountFilter(null);
     setBboxWidthRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setBboxHeightRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setView(null);
@@ -263,14 +267,22 @@ export default function HomePage() {
   );
   const currentViewSpec = useMemo<ViewSpec>(
     () => ({
-      filters: buildCurrentFilters(directoryFilter, classFilter, bboxWidthRange, bboxWidthLimit, bboxHeightRange, bboxHeightLimit),
+      filters: buildCurrentFilters(
+        directoryFilter,
+        classFilter,
+        objectCountFilter,
+        bboxWidthRange,
+        bboxWidthLimit,
+        bboxHeightRange,
+        bboxHeightLimit
+      ),
       group_by: null,
       sort_by: null,
       sort_desc: false,
       page: 1,
       page_size: FULL_VIEW_PAGE_SIZE
     }),
-    [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter]
+    [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter, objectCountFilter]
   );
   const predictionFilter = useMemo(
     () => buildPredictionFilter(predictionSettings, predictionRuns),
@@ -325,6 +337,12 @@ export default function HomePage() {
     if (classFilter.length > 0) {
       parts.push(`Classes: ${classFilterSummary}`);
     }
+    if (objectCountFilter) {
+      const countLabel = objectCountFilter.min === objectCountFilter.max
+        ? `${objectCountFilter.min}`
+        : `${objectCountFilter.min}-${objectCountFilter.max}`;
+      parts.push(`Objects per image: ${countLabel}`);
+    }
     if (!isFullRange(bboxWidthRange, bboxWidthLimit) || !isFullRange(bboxHeightRange, bboxHeightLimit)) {
       parts.push(`Boxes: ${bboxFilterSummary}`);
     }
@@ -338,6 +356,7 @@ export default function HomePage() {
     bboxWidthRange,
     classFilter.length,
     classFilterSummary,
+    objectCountFilter,
     directoryFilter.length,
     directoryFilterSummary
   ]);
@@ -427,6 +446,7 @@ export default function HomePage() {
     (spec: ViewSpec) => {
       setDirectoryFilter(extractDirectoryFilter(spec.filters));
       setClassFilter(extractClassFilter(spec.filters));
+      setObjectCountFilter(extractObjectCountFilter(spec.filters));
       setBboxWidthRange(extractRangeFromFilters(spec.filters, "bbox_width", bboxWidthLimit));
       setBboxHeightRange(extractRangeFromFilters(spec.filters, "bbox_height", bboxHeightLimit));
     },
@@ -1186,6 +1206,7 @@ export default function HomePage() {
     setSelectedSavedViewId("");
     setDirectoryFilter([]);
     setClassFilter([]);
+    setObjectCountFilter(null);
     setBboxWidthRange({ min: 0, max: bboxWidthLimit });
     setBboxHeightRange({ min: 0, max: bboxHeightLimit });
     setEmbeddingSelection([]);
@@ -1274,19 +1295,31 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto flex h-dvh w-full max-w-[1920px] flex-col overflow-hidden px-4 sm:px-6 xl:px-8">
-      <header className="z-40 -mx-4 mb-4 shrink-0 border-b border-cyan-950/80 bg-[#020617]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+      <header className="relative z-40 -mx-4 mb-4 shrink-0 border-b border-cyan-950/70 bg-[#020617]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-cyan-300/55 to-emerald-300/0" />
         <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg font-semibold leading-none text-slate-50">DataLens</h1>
-            <p className="mt-1 truncate text-xs text-slate-400">
-              {activeDataset ? activeDataset.name : "No dataset loaded"}
-            </p>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandMark className="h-9 w-9 shrink-0 drop-shadow-[0_0_14px_rgba(34,211,238,0.28)]" />
+            <div className="min-w-0">
+              <h1 className="text-lg font-semibold leading-none tracking-tight text-slate-50">
+                Data<span className="bg-gradient-to-r from-cyan-300 to-emerald-300 bg-clip-text text-transparent">Lens</span>
+              </h1>
+              <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-slate-300">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    activeDataset ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" : "bg-slate-600"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{activeDataset ? activeDataset.name : "No dataset loaded"}</span>
+              </p>
+            </div>
           </div>
           <DensityToggle density={density} onChange={setDensity} />
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto pb-4 xl:grid-cols-[312px_minmax(0,1fr)] xl:grid-rows-1 xl:overflow-hidden 2xl:grid-cols-[332px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto pb-4 xl:grid-cols-[252px_minmax(0,1fr)] xl:grid-rows-1 xl:overflow-hidden 2xl:grid-cols-[272px_minmax(0,1fr)]">
         <aside className="sidebar-scroll space-y-4 xl:min-h-0 xl:pr-2">
           <section className="card p-4">
             {datasetsLoading && datasets.length === 0 ? (
@@ -1683,6 +1716,9 @@ export default function HomePage() {
               selectedClasses={classFilter}
               onClassToggle={toggleClassFilter}
               onClearClassSelection={() => setClassFilter([])}
+              objectCountFilter={objectCountFilter}
+              onObjectCountToggle={setObjectCountFilter}
+              onClearObjectCount={() => setObjectCountFilter(null)}
               embedded
               showImageMetrics={false}
             />
@@ -2461,6 +2497,7 @@ function clampRange(range: RangeFilterState, limit: number): RangeFilterState {
 function buildCurrentFilters(
   directoryFilter: string[],
   classFilter: string[],
+  objectCountFilter: ObjectCountFilter | null,
   bboxWidthRange: RangeFilterState,
   bboxWidthLimit: number,
   bboxHeightRange: RangeFilterState,
@@ -2476,6 +2513,10 @@ function buildCurrentFilters(
     nextFilters.push({ field: "class", operator: "eq", value: classFilter[0] });
   } else if (classFilter.length > 1) {
     nextFilters.push({ field: "class", operator: "in", value: classFilter });
+  }
+  if (objectCountFilter) {
+    nextFilters.push({ field: "object_count", operator: "gte", value: objectCountFilter.min });
+    nextFilters.push({ field: "object_count", operator: "lte", value: objectCountFilter.max });
   }
   if (!isFullRange(bboxWidthRange, bboxWidthLimit)) {
     nextFilters.push({ field: "bbox_width", operator: "gte", value: bboxWidthRange.min });
@@ -2500,6 +2541,28 @@ function extractDirectoryFilter(filters: ViewFilter[]): string[] {
     return directoryFilter.value.filter((value): value is string => typeof value === "string");
   }
   return [];
+}
+
+function extractObjectCountFilter(filters: ViewFilter[]): ObjectCountFilter | null {
+  let min: number | null = null;
+  let max: number | null = null;
+  for (const filter of filters) {
+    if (filter.field !== "object_count" || typeof filter.value !== "number") {
+      continue;
+    }
+    if (filter.operator === "gte") {
+      min = filter.value;
+    } else if (filter.operator === "lte") {
+      max = filter.value;
+    } else if (filter.operator === "eq") {
+      min = filter.value;
+      max = filter.value;
+    }
+  }
+  if (min === null || max === null) {
+    return null;
+  }
+  return { min, max };
 }
 
 function extractClassFilter(filters: ViewFilter[]): string[] {
@@ -2545,6 +2608,11 @@ function appendGalleryPage(current: ViewResult, next: ViewResult): ViewResult {
     total: next.total,
     total_annotations: next.total_annotations,
     class_distribution: next.class_distribution,
+    size_buckets_per_class: next.size_buckets_per_class,
+    objects_per_image: next.objects_per_image,
+    objects_per_image_mean: next.objects_per_image_mean,
+    objects_per_image_median: next.objects_per_image_median,
+    box_centers: next.box_centers,
     groups: next.groups,
     avg_width: next.avg_width ?? current.avg_width,
     avg_height: next.avg_height ?? current.avg_height,
@@ -2567,6 +2635,11 @@ function emptyEmbeddingGallery(): ViewResult {
     total: 0,
     total_annotations: 0,
     class_distribution: {},
+    size_buckets_per_class: {},
+    objects_per_image: [],
+    objects_per_image_mean: 0,
+    objects_per_image_median: 0,
+    box_centers: { columns: 0, rows: 0, counts: [] },
     groups: [],
     images: [],
     annotations: [],

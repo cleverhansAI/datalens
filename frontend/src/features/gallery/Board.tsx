@@ -100,6 +100,9 @@ export function Board({
 }: Props) {
   const [selectedImageId, setSelectedImageId] = useState<number | null>(null);
   const [renderCount, setRenderCount] = useState<number>(INITIAL_RENDER_COUNT[density]);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const onLoadMoreRef = useRef(onLoadMore);
+  onLoadMoreRef.current = onLoadMore;
 
   useEffect(() => {
     setRenderCount(INITIAL_RENDER_COUNT[density]);
@@ -167,6 +170,34 @@ export function Board({
   const hasBufferedImages = view ? visibleImages.length < view.images.length : false;
   const hasRemoteImages = view ? view.images.length < view.total : false;
   const hasMoreImages = hasBufferedImages || (hasRemoteImages && Boolean(onLoadMore));
+
+  useEffect(() => {
+    if (loading || selectedImageId || !hasMoreImages || loadingMore) {
+      return;
+    }
+    const node = sentinelRef.current;
+    if (!node) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        observer.disconnect();
+        const pageSize = INITIAL_RENDER_COUNT[density];
+        if (hasBufferedImages || hasRemoteImages) {
+          setRenderCount((current) => current + pageSize);
+        }
+        if (!hasBufferedImages && hasRemoteImages) {
+          onLoadMoreRef.current?.();
+        }
+      },
+      { root: nearestScrollParent(node), rootMargin: "240px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [density, hasBufferedImages, hasMoreImages, hasRemoteImages, loading, loadingMore, renderCount, selectedImageId]);
 
   function showPreviousImage() {
     if (!hasPreviousImage) {
@@ -263,31 +294,8 @@ export function Board({
         ))}
       </div>
       {hasMoreImages ? (
-        <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-          <p className="text-sm text-slate-400">
-            The full view contains {view.total} images. Showing {visibleImages.length} so the page stays small.
-          </p>
-          <button
-            type="button"
-            className="rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-4 py-2 text-sm font-medium text-cyan-200 disabled:opacity-50"
-            disabled={loadingMore}
-            onClick={() => {
-              if (hasBufferedImages) {
-                setRenderCount((current) => current + INITIAL_RENDER_COUNT[density]);
-                return;
-              }
-              setRenderCount((current) => current + INITIAL_RENDER_COUNT[density]);
-              onLoadMore?.();
-            }}
-          >
-            {loadingMore
-              ? "Loading..."
-              : `Load ${
-                  hasBufferedImages
-                    ? Math.min(INITIAL_RENDER_COUNT[density], view.images.length - visibleImages.length)
-                    : INITIAL_RENDER_COUNT[density]
-                } More`}
-          </button>
+        <div ref={sentinelRef} className="flex min-h-10 items-center justify-center py-2 text-sm text-slate-500">
+          {loadingMore ? "Loading more images..." : null}
         </div>
       ) : null}
       {selectedImage ? (
@@ -313,6 +321,18 @@ export function Board({
       ) : null}
     </div>
   );
+}
+
+function nearestScrollParent(node: HTMLElement): HTMLElement | null {
+  let current = node.parentElement;
+  while (current) {
+    const { overflowY } = window.getComputedStyle(current);
+    if (overflowY === "auto" || overflowY === "scroll") {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
 }
 
 function AnnotatedImagePreview({

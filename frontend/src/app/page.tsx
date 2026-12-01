@@ -379,17 +379,12 @@ export default function HomePage() {
   }, [embeddingSelection, projection]);
   const galleryEmbeddingIds = embeddingImageIds;
   embeddingFocusIdsRef.current = galleryEmbeddingIds;
-  const embeddingClassFilters = useMemo<ViewFilter[]>(() => {
-    if (classFilter.length === 1) {
-      return [{ field: "class", operator: "eq", value: classFilter[0] }];
-    }
-    if (classFilter.length > 1) {
-      return [{ field: "class", operator: "in", value: classFilter }];
-    }
-    return [];
-  }, [classFilter]);
-  const embeddingClassFiltersRef = useRef(embeddingClassFilters);
-  embeddingClassFiltersRef.current = embeddingClassFilters;
+  const embeddingGalleryFilters = useMemo(
+    () => currentViewSpec.filters.filter((filter) => filter.field !== "directory"),
+    [currentViewSpec]
+  );
+  const embeddingGalleryFiltersRef = useRef(embeddingGalleryFilters);
+  embeddingGalleryFiltersRef.current = embeddingGalleryFilters;
   const isEmbeddingsRunning =
     embeddingTaskStatus?.state === "queued" || embeddingTaskStatus?.state === "running";
   const currentViewStatusLabel = isEmbeddingsRunning
@@ -555,7 +550,7 @@ export default function HomePage() {
           datasetId,
           focusIds,
           predictionFilter,
-          embeddingClassFiltersRef.current,
+          embeddingGalleryFiltersRef.current,
           nextPage
         );
         if (requestId !== embeddingGalleryRequestRef.current) {
@@ -904,7 +899,7 @@ export default function HomePage() {
           datasetId,
           focusIds,
           predictionFilter,
-          embeddingClassFilters,
+          embeddingGalleryFilters,
           1
         );
         if (cancelled || requestId !== embeddingGalleryRequestRef.current) {
@@ -924,7 +919,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [datasetId, embeddingClassFilters, galleryEmbeddingIds, predictionFilter]);
+  }, [datasetId, embeddingGalleryFilters, galleryEmbeddingIds, predictionFilter]);
 
   async function loadPredictionFile() {
     if (!datasetId || !predictionPath.trim()) {
@@ -1712,7 +1707,7 @@ export default function HomePage() {
         <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
           <section>
             <StatsPanels
-              view={view}
+              view={galleryEmbeddingIds ? embeddingGallery ?? view : view}
               selectedClasses={classFilter}
               onClassToggle={toggleClassFilter}
               onClearClassSelection={() => setClassFilter([])}

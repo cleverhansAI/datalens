@@ -31,7 +31,9 @@ export function StatsPanels({
   embedded?: boolean;
   showImageMetrics?: boolean;
 }) {
-  const classEntries = Object.entries(view?.class_distribution ?? {});
+  const classEntries = Object.entries(view?.class_distribution ?? {}).sort(
+    (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
+  );
   const hasClassSelection = selectedClasses.length > 0;
   const selectedClassSet = new Set(selectedClasses);
   const sizeEntries = Object.entries(view?.size_buckets_per_class ?? {})
@@ -78,18 +80,12 @@ export function StatsPanels({
       borderColor: "rgba(56, 189, 248, 0.25)",
       textStyle: { color: "#e2e8f0" }
     },
-    grid: { left: 56, right: 20, top: 30, bottom: 48, containLabel: true },
+    grid: { left: 4, right: 16, top: 8, bottom: 36, containLabel: true },
     xAxis: {
-      type: "category",
-      data: classEntries.map(([k]) => k),
-      axisLabel: { color: "#94a3b8", rotate: 20 },
-      axisLine: { lineStyle: { color: "#334155" } }
-    },
-    yAxis: {
       type: "value",
       name: "Instances",
       nameLocation: "middle",
-      nameGap: 42,
+      nameGap: 26,
       nameTextStyle: { color: "#cbd5e1", fontSize: 12, fontWeight: 600 },
       minInterval: 1,
       axisLabel: {
@@ -100,9 +96,18 @@ export function StatsPanels({
       axisLine: { show: true, lineStyle: { color: "#475569" } },
       splitLine: { lineStyle: { color: "rgba(51, 65, 85, 0.45)" } }
     },
+    yAxis: {
+      type: "category",
+      inverse: true,
+      data: classEntries.map(([className]) => className),
+      axisLabel: { color: "#94a3b8", width: 128, overflow: "truncate" },
+      axisLine: { lineStyle: { color: "#334155" } },
+      axisTick: { show: false }
+    },
     series: [
       {
         type: "bar",
+        barMaxWidth: 18,
         data: classEntries.map(([className, value]) => ({
           value,
           itemStyle: {
@@ -111,13 +116,13 @@ export function StatsPanels({
                 ? "#38bdf8"
                 : "rgba(100, 116, 139, 0.5)"
               : "#22c55e",
-            borderRadius: [8, 8, 0, 0],
+            borderRadius: [0, 8, 8, 0],
             shadowBlur: selectedClassSet.has(className) ? 16 : 12,
             shadowColor: selectedClassSet.has(className) ? "rgba(56, 189, 248, 0.28)" : "rgba(34, 197, 94, 0.22)"
           }
         })),
         itemStyle: {
-          borderRadius: [8, 8, 0, 0],
+          borderRadius: [0, 8, 8, 0],
           shadowBlur: 12,
           shadowColor: "rgba(34, 197, 94, 0.22)"
         },
@@ -147,18 +152,12 @@ export function StatsPanels({
       itemHeight: 10,
       textStyle: { color: "#94a3b8", fontSize: 11 }
     },
-    grid: { left: 56, right: 16, top: 36, bottom: 48, containLabel: true },
+    grid: { left: 4, right: 16, top: 28, bottom: 36, containLabel: true },
     xAxis: {
-      type: "category",
-      data: sizeEntries.map((entry) => entry.className),
-      axisLabel: { color: "#94a3b8", rotate: 20 },
-      axisLine: { lineStyle: { color: "#334155" } }
-    },
-    yAxis: {
       type: "value",
       name: "Instances",
       nameLocation: "middle",
-      nameGap: 42,
+      nameGap: 26,
       nameTextStyle: { color: "#cbd5e1", fontSize: 12, fontWeight: 600 },
       minInterval: 1,
       axisLabel: {
@@ -169,20 +168,29 @@ export function StatsPanels({
       axisLine: { show: true, lineStyle: { color: "#475569" } },
       splitLine: { lineStyle: { color: "rgba(51, 65, 85, 0.45)" } }
     },
+    yAxis: {
+      type: "category",
+      inverse: true,
+      data: sizeEntries.map((entry) => entry.className),
+      axisLabel: { color: "#94a3b8", width: 128, overflow: "truncate" },
+      axisLine: { lineStyle: { color: "#334155" } },
+      axisTick: { show: false }
+    },
     series: SIZE_BUCKETS.map((bucket) => ({
       name: bucket.label,
       type: "bar",
       stack: "size",
+      barMaxWidth: 18,
       color: bucket.color,
       itemStyle: { color: bucket.color },
       data: sizeEntries.map((entry) => {
-        const topBucket = entry.large > 0 ? "large" : entry.medium > 0 ? "medium" : "small";
+        const endBucket = entry.large > 0 ? "large" : entry.medium > 0 ? "medium" : "small";
         const selected = selectedClassSet.has(entry.className);
         return {
           value: entry[bucket.key],
           itemStyle: {
             color: bucket.color,
-            borderRadius: topBucket === bucket.key ? [6, 6, 0, 0] : [0, 0, 0, 0],
+            borderRadius: endBucket === bucket.key ? [0, 6, 6, 0] : [0, 0, 0, 0],
             opacity: hasClassSelection && !selected ? 0.35 : 1
           }
         };
@@ -359,6 +367,8 @@ export function StatsPanels({
   };
   const panelClassName = embedded ? "rounded-lg border border-slate-800 bg-slate-900/60 p-2.5" : "card p-4";
   const chartHeight = embedded ? (showImageMetrics ? 190 : 240) : 250;
+  const classCount = Math.max(classEntries.length, sizeEntries.length, 1);
+  const classChartHeight = Math.max(chartHeight, classCount * 26 + 64);
 
   return (
     <div className={`grid grid-cols-1 gap-2 ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
@@ -398,7 +408,8 @@ export function StatsPanels({
         </div>
         <ReactECharts
           option={option}
-          style={{ height: chartHeight }}
+          notMerge
+          style={{ height: classChartHeight }}
           onEvents={{
             click: (params: { name?: string }) => {
               if (params.name) {
@@ -415,7 +426,8 @@ export function StatsPanels({
         </div>
         <ReactECharts
           option={sizeOption}
-          style={{ height: chartHeight }}
+          notMerge
+          style={{ height: classChartHeight }}
           onEvents={{
             click: (params: { name?: string; componentType?: string }) => {
               if (params.componentType === "series" && params.name) {

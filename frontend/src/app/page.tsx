@@ -1,6 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject
+} from "react";
 
 import { BrandMark } from "@/components/BrandMark";
 import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
@@ -42,6 +52,15 @@ type RangeFilterState = {
 const FALLBACK_BBOX_LIMIT = 1024;
 const FULL_VIEW_PAGE_SIZE = 100000;
 const GALLERY_PAGE_SIZE = 120;
+const SIDEBAR_WIDTH_KEY = "datalens.sidebar-width";
+const SIDEBAR_DEFAULT_WIDTH = 252;
+const SIDEBAR_MIN_WIDTH = 180;
+const SIDEBAR_MAX_WIDTH = 520;
+
+function clampSidebarWidth(width: number): number {
+  const viewportCap = typeof window === "undefined" ? SIDEBAR_MAX_WIDTH : Math.min(SIDEBAR_MAX_WIDTH, Math.round(window.innerWidth * 0.55));
+  return Math.round(Math.min(Math.max(SIDEBAR_MIN_WIDTH, viewportCap), Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
 export default function HomePage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<string>("");
@@ -67,6 +86,8 @@ export default function HomePage() {
   const [classFilter, setClassFilter] = useState<string[]>([]);
   const [objectCountFilter, setObjectCountFilter] = useState<ObjectCountFilter | null>(null);
   const [density, setDensity] = useState<GalleryDensity>("comfortable");
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [bboxWidthRange, setBboxWidthRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
   const [bboxHeightRange, setBboxHeightRange] = useState<RangeFilterState>({ min: 0, max: FALLBACK_BBOX_LIMIT });
   const [datasetPanelCollapsed, setDatasetPanelCollapsed] = useState<boolean>(true);
@@ -135,6 +156,27 @@ export default function HomePage() {
     } finally {
       setSavedViewsLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const stored = window.localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (!stored) {
+      return;
+    }
+    const parsed = Number(stored);
+    if (Number.isFinite(parsed)) {
+      setSidebarWidth(clampSidebarWidth(parsed));
+    }
+  }, []);
+
+  useEffect(() => {
+    workspaceRef.current?.style.setProperty("--sidebar-width", `${sidebarWidth}px`);
+  }, [sidebarWidth]);
+
+  const updateSidebarWidth = useCallback((width: number) => {
+    const next = clampSidebarWidth(width);
+    setSidebarWidth(next);
+    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
   }, []);
 
   useEffect(() => {
@@ -1314,7 +1356,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto pb-4 xl:grid-cols-[252px_minmax(0,1fr)] xl:grid-rows-1 xl:overflow-hidden 2xl:grid-cols-[272px_minmax(0,1fr)]">
+      <div ref={workspaceRef} className="workspace-grid relative grid min-h-0 flex-1 gap-6 overflow-y-auto pb-4 xl:grid-rows-1 xl:overflow-hidden">
         <aside className="sidebar-scroll space-y-4 xl:min-h-0 xl:pr-2">
           <section className="card p-4">
             {datasetsLoading && datasets.length === 0 ? (
@@ -1703,6 +1745,7 @@ export default function HomePage() {
             ) : null}
           </section>
         </aside>
+        <SidebarResizeHandle workspaceRef={workspaceRef} width={sidebarWidth} onWidthChange={updateSidebarWidth} />
 
         <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
           <section>
@@ -1760,6 +1803,88 @@ export default function HomePage() {
         </div>
       </div>
     </main>
+  );
+}
+
+function SidebarResizeHandle({
+  workspaceRef,
+  width,
+  onWidthChange
+}: {
+  workspaceRef: RefObject<HTMLDivElement | null>;
+  width: number;
+  onWidthChange: (width: number) => void;
+}) {
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    const handle = event.currentTarget;
+    const startX = event.clientX;
+    const startWidth = width;
+    handle.classList.add("is-dragging");
+    document.body.classList.add("sidebar-resizing");
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is unavailable for synthetic events.
+    }
+
+    function finish(clientX: number) {
+      handle.classList.remove("is-dragging");
+      document.body.classList.remove("sidebar-resizing");
+      onWidthChange(startWidth + clientX - startX);
+    }
+
+    function onMove(ev: PointerEvent) {
+      const next = clampSidebarWidth(startWidth + ev.clientX - startX);
+      workspaceRef.current?.style.setProperty("--sidebar-width", `${next}px`);
+      handle.setAttribute("aria-valuenow", String(next));
+    }
+
+    function onUp(ev: PointerEvent) {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      finish(ev.clientX);
+    }
+
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  }
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const step = event.shiftKey ? 40 : 16;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      onWidthChange(width - step);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      onWidthChange(width + step);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onWidthChange(SIDEBAR_MIN_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      onWidthChange(SIDEBAR_MAX_WIDTH);
+    }
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize controls"
+      aria-valuemin={SIDEBAR_MIN_WIDTH}
+      aria-valuemax={SIDEBAR_MAX_WIDTH}
+      aria-valuenow={width}
+      tabIndex={0}
+      className="sidebar-resize"
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+    />
   );
 }
 

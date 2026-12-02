@@ -141,7 +141,8 @@ def read_session(data_root: Path) -> dict[str, object]:
     return {
         "dataset_id": payload.get("dataset_id"),
         "view": payload.get("view"),
-        "predictions": payload.get("predictions")
+        "predictions": payload.get("predictions"),
+        "updated_at": payload.get("updated_at")
     }
 
 
@@ -149,7 +150,12 @@ def write_session(data_root: Path, payload: dict[str, object]) -> None:
     data_root.mkdir(parents=True, exist_ok=True)
     _write_json(
         data_root / "session.json",
-        {"dataset_id": payload.get("dataset_id"), "view": payload.get("view"), "predictions": payload.get("predictions")}
+        {
+            "dataset_id": payload.get("dataset_id"),
+            "view": payload.get("view"),
+            "predictions": payload.get("predictions"),
+            "updated_at": payload.get("updated_at") or _now_iso()
+        }
     )
 
 

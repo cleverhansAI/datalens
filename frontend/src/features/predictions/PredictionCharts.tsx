@@ -14,7 +14,11 @@ export function PredictionCharts({
   activeRunId,
   onClassSelect,
   onScoreSelect,
-  onBinSelect
+  onBinSelect,
+  onConfusionSelect,
+  onSizeBinSelect,
+  selectedConfusion,
+  selectedSizeLabel
 }: {
   summary: PredictionSummary;
   colors: Record<string, string>;
@@ -22,6 +26,10 @@ export function PredictionCharts({
   onClassSelect: (className: string) => void;
   onScoreSelect: (score: number) => void;
   onBinSelect: (index: number) => void;
+  onConfusionSelect: (gtClass: string, predClass: string) => void;
+  onSizeBinSelect: (low: number, high: number | null, label: string) => void;
+  selectedConfusion: { gt: string; pred: string } | null;
+  selectedSizeLabel: string | null;
 }) {
   const active = summary.runs.find((run) => run.run_id === activeRunId) ?? summary.runs[0];
   if (!active) {
@@ -120,10 +128,17 @@ export function PredictionCharts({
         <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Recall by longer side</p>
         <div className="mt-2 flex flex-wrap gap-2">
           {active.size_bins.map((bin) => (
-            <div key={bin.label} className="rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-slate-300">
+            <button
+              key={bin.label}
+              type="button"
+              className={`rounded-lg border px-3 py-2 text-left text-xs text-slate-300 ${
+                selectedSizeLabel === bin.label ? "border-cyan-400/60 bg-cyan-400/10" : "border-slate-800 bg-slate-950/80"
+              }`}
+              onClick={() => onSizeBinSelect(bin.low, bin.high, bin.label)}
+            >
               <div className="text-slate-500">{bin.label} px</div>
               <div>{bin.recall == null ? "—" : `${Math.round(bin.recall * 100)}%`} · {bin.matched}/{bin.gt_count}</div>
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -131,14 +146,21 @@ export function PredictionCharts({
         <div>
           <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Confusion at this operating point</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            {active.confusion.slice(0, 12).map((cell) => (
-              <div
-                key={`${cell.gt_class}-${cell.pred_class}`}
-                className="rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-slate-300"
-              >
-                {cell.gt_class} → {cell.pred_class} · {cell.count}
-              </div>
-            ))}
+            {active.confusion.slice(0, 12).map((cell) => {
+              const selected = selectedConfusion?.gt === cell.gt_class && selectedConfusion.pred === cell.pred_class;
+              return (
+                <button
+                  key={`${cell.gt_class}-${cell.pred_class}`}
+                  type="button"
+                  className={`rounded-lg border px-3 py-2 text-xs text-slate-300 ${
+                    selected ? "border-cyan-400/60 bg-cyan-400/10" : "border-slate-800 bg-slate-950/80"
+                  }`}
+                  onClick={() => onConfusionSelect(cell.gt_class, cell.pred_class)}
+                >
+                  {cell.gt_class} → {cell.pred_class} · {cell.count}
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : null}

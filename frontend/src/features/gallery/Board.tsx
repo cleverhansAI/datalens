@@ -16,6 +16,9 @@ type Props = {
   showScores?: boolean;
   activeRunId?: string;
   runColors?: Record<string, string>;
+  onSimilar?: (imageId: number) => void;
+  similarReady?: boolean;
+  onTag?: (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => void;
 };
 
 type ViewImage = ViewResult["images"][number];
@@ -96,7 +99,10 @@ export function Board({
   colorByError = false,
   showScores = true,
   activeRunId = "",
-  runColors = {}
+  runColors = {},
+  onSimilar,
+  similarReady = false,
+  onTag
 }: Props) {
   const [selectedImageId, setSelectedImageId] = useState<number | null>(null);
   const [renderCount, setRenderCount] = useState<number>(INITIAL_RENDER_COUNT[density]);
@@ -108,7 +114,10 @@ export function Board({
     setRenderCount(INITIAL_RENDER_COUNT[density]);
   }, [density, view?.total]);
 
+  const unit = view?.unit === "object" ? "object" : "image";
   const visibleImages = useMemo(() => view?.images.slice(0, renderCount) ?? [], [renderCount, view?.images]);
+  const visibleAnnotations = useMemo(() => view?.annotations.slice(0, renderCount) ?? [], [renderCount, view?.annotations]);
+  const imagesById = useMemo(() => new Map((view?.images ?? []).map((image) => [image.id, image])), [view?.images]);
   const visibleImageIds = useMemo(() => new Set<number>(visibleImages.map((image) => image.id)), [visibleImages]);
 
   const annotationsByImage = useMemo(() => {
@@ -149,8 +158,8 @@ export function Board({
   }, [view]);
 
   const selectedImage = useMemo(
-    () => visibleImages.find((img) => img.id === selectedImageId) ?? null,
-    [selectedImageId, visibleImages]
+    () => imagesById.get(selectedImageId ?? -1) ?? null,
+    [imagesById, selectedImageId]
   );
   const selectedImageIndex = useMemo(
     () => (selectedImageId ? visibleImages.findIndex((img) => img.id === selectedImageId) : -1),
@@ -158,8 +167,8 @@ export function Board({
   );
 
   const selectedAnnotations = useMemo(
-    () => (selectedImage ? annotationsByImage.get(selectedImage.id) ?? [] : []),
-    [annotationsByImage, selectedImage]
+    () => (selectedImage ? (view?.annotations ?? []).filter((annotation) => annotation.image_id === selectedImage.id) : []),
+    [selectedImage, view?.annotations]
   );
   const selectedPredictions = useMemo(
     () => (selectedImage ? predictionsByImage.get(selectedImage.id) ?? [] : []),
@@ -167,8 +176,11 @@ export function Board({
   );
   const hasPreviousImage = selectedImageIndex > 0;
   const hasNextImage = selectedImageIndex >= 0 && selectedImageIndex < visibleImages.length - 1;
-  const hasBufferedImages = view ? visibleImages.length < view.images.length : false;
-  const hasRemoteImages = view ? view.images.length < view.total : false;
+  const loadedCount = unit === "object" ? (view?.annotations.length ?? 0) : (view?.images.length ?? 0);
+  const totalCount = unit === "object" ? (view?.total_annotations ?? 0) : (view?.total ?? 0);
+  const visibleCount = unit === "object" ? visibleAnnotations.length : visibleImages.length;
+  const hasBufferedImages = view ? visibleCount < loadedCount : false;
+  const hasRemoteImages = view ? loadedCount < totalCount : false;
   const hasMoreImages = hasBufferedImages || (hasRemoteImages && Boolean(onLoadMore));
 
   useEffect(() => {
@@ -217,11 +229,13 @@ export function Board({
     if (!view || !selectedImageId) {
       return;
     }
-    const imageStillVisible = visibleImages.some((img) => img.id === selectedImageId);
+    const imageStillVisible = unit === "object"
+      ? visibleAnnotations.some((annotation) => annotation.image_id === selectedImageId)
+      : visibleImages.some((img) => img.id === selectedImageId);
     if (!imageStillVisible) {
       setSelectedImageId(null);
     }
-  }, [selectedImageId, view, visibleImages]);
+  }, [selectedImageId, unit, view, visibleAnnotations, visibleImages]);
 
   useEffect(() => {
     if (!selectedImage) {
@@ -242,26 +256,31 @@ export function Board({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hasNextImage, hasPreviousImage, selectedImage, selectedImageIndex, view]);
 
-  if (loading) {
-    return (
-      <div className="card p-4">
-        <div className="mb-2 text-sm text-slate-300">Loading dataset view...</div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-          <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-400" />
-        </div>
-      </div>
-    );
-  }
   if (!view) {
+    if (loading) {
+      return (
+        <div className="card p-4">
+          <div className="mb-2 text-sm text-slate-300">Loading dataset view...</div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-400" />
+          </div>
+        </div>
+      );
+    }
     return <div className="card p-4 text-slate-300">No dataset selected yet.</div>;
   }
   return (
     <div className="space-y-4">
+      {loading ? (
+        <div className="h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-400" />
+        </div>
+      ) : null}
       <div className="card card-tight">
         <div className="flex items-center justify-between gap-3">
           <h2 className="panel-title text-xs font-semibold">Image Field</h2>
           <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">
-            Rendering {visibleImages.length} of {view.total} images in this view
+            Rendering {visibleCount} of {totalCount} {unit === "object" ? "objects" : "images"} in this view
           </span>
         </div>
         <ImageFieldGroups view={view} />
@@ -273,7 +292,26 @@ export function Board({
             : "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
         }
       >
-        {visibleImages.map((img) => (
+        {unit === "object"
+          ? visibleAnnotations.map((annotation) => {
+              const image = imagesById.get(annotation.image_id);
+              if (!image) {
+                return null;
+              }
+              return (
+                <div key={annotation.id} className="card overflow-hidden p-2">
+                  <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
+                    <img
+                      src={api.imageUrl(image.file_path, annotation.bbox_xywh)}
+                      alt={annotation.class_name}
+                      className="aspect-square w-full rounded-xl object-cover"
+                    />
+                    <p className="mt-2 truncate text-xs text-slate-300">{annotation.class_name}</p>
+                  </button>
+                </div>
+              );
+            })
+          : visibleImages.map((img) => (
           <div key={img.id} className="card overflow-hidden p-2">
             <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(img.id)}>
               <AnnotatedImagePreview
@@ -317,6 +355,9 @@ export function Board({
           onPrevious={showPreviousImage}
           onNext={showNextImage}
           onClose={() => setSelectedImageId(null)}
+          onSimilar={onSimilar}
+          similarReady={similarReady}
+          onTag={onTag}
         />
       ) : null}
     </div>
@@ -421,7 +462,10 @@ function ImageDetailModal({
   hasNextImage,
   onPrevious,
   onNext,
-  onClose
+  onClose,
+  onSimilar,
+  similarReady = false,
+  onTag
 }: {
   image: ViewImage;
   annotations: ViewAnnotation[];
@@ -440,6 +484,9 @@ function ImageDetailModal({
   onPrevious: () => void;
   onNext: () => void;
   onClose: () => void;
+  onSimilar?: (imageId: number) => void;
+  similarReady?: boolean;
+  onTag?: (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => void;
 }) {
   const classGroups = useMemo(() => {
     const grouped = new Map<
@@ -490,6 +537,7 @@ function ImageDetailModal({
   const zoomRef = useRef<ImageZoom>({ scale: 1, x: 0, y: 0 });
   const [zoom, setZoom] = useState<ImageZoom>({ scale: 1, x: 0, y: 0 });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState("");
 
   useEffect(() => {
     const reset = { scale: 1, x: 0, y: 0 };
@@ -683,6 +731,7 @@ function ImageDetailModal({
                 draggable={false}
                 className="block max-h-[82vh] max-w-full rounded-xl"
               />
+              <PolygonLayer image={image} annotations={annotations} />
               <div className="pointer-events-none absolute inset-0">
                 <BoxLayer
                   image={image}
@@ -714,8 +763,68 @@ function ImageDetailModal({
                 <DetailRow label="Directory" value={image.directory_name} />
                 <DetailRow label="Dimensions" value={`${image.width}x${image.height}`} />
                 <DetailRow label="Detections" value={String(annotations.length)} />
+                <div className="pt-2">
+                  <div className="text-[11px] uppercase tracking-[0.16em] text-slate-500">Tags</div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {(image.tags ?? []).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className="rounded-full border border-cyan-500/30 px-2 py-0.5 text-xs text-cyan-100"
+                        onClick={() => onTag?.(image.id, null, tag, "remove")}
+                      >
+                        {tag} ×
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    className="mt-2 flex gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const tag = tagDraft.trim();
+                      if (!tag) {
+                        return;
+                      }
+                      onTag?.(image.id, null, tag, "add");
+                      setTagDraft("");
+                    }}
+                  >
+                    <input
+                      className="input-surface min-w-0 flex-1 px-2 py-1 text-xs"
+                      value={tagDraft}
+                      placeholder="Add tag"
+                      onChange={(event) => setTagDraft(event.target.value)}
+                    />
+                    <button type="submit" className="rounded-lg border border-slate-700 px-2 text-xs text-slate-200">
+                      Add
+                    </button>
+                  </form>
+                </div>
                 <DetailRow label="Predictions" value={String(predictions.length)} />
               </dl>
+              {onSimilar ? (
+                <div className="mt-4 border-t border-slate-800 pt-3">
+                  <button
+                    type="button"
+                    className="action-button w-full px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={!similarReady}
+                    onClick={() => {
+                      if (!similarReady) {
+                        return;
+                      }
+                      onSimilar(image.id);
+                      onClose();
+                    }}
+                  >
+                    Find similar images
+                  </button>
+                  <p className="mt-2 text-xs leading-5 text-slate-400">
+                    {similarReady
+                      ? "Uses the open embedding to replace the gallery with the 50 images nearest to this one."
+                      : "Open an embedding first. This search needs that map, so it stays off until one is loaded."}
+                  </p>
+                </div>
+              ) : null}
             </div>
             <h4 className="mt-4 panel-title text-sm font-semibold">Annotations</h4>
             <p className="mt-2 text-xs text-slate-500">Expand a class to inspect the exact bounding boxes for that label.</p>
@@ -751,6 +860,34 @@ function ImageDetailModal({
                               bbox [{x.toFixed(1)}, {y.toFixed(1)}, {width.toFixed(1)}, {height.toFixed(1)}]
                             </div>
                             <div className="mt-1 text-xs text-slate-500">Area {ann.area.toFixed(1)}</div>
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {(ann.tags ?? []).map((tag) => (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onTag?.(image.id, ann.id, tag, "remove");
+                                  }}
+                                >
+                                  {tag} ×
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  const tag = window.prompt("Tag this box");
+                                  if (tag?.trim()) {
+                                    onTag?.(image.id, ann.id, tag.trim(), "add");
+                                  }
+                                }}
+                              >
+                                Tag box
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -887,7 +1024,9 @@ function BoxLayer({
         ? annotations.map((ann) => {
             const match = gtMatches.get(ann.id);
             const missed = colorByError && (match?.outcome === "fn" || match?.outcome === "localization_miss");
-            const color = missed ? "#f59e0b" : "#22d3ee";
+            const mistaken = colorByError && (match?.mistake_score ?? 0) > 0;
+            const color = mistaken ? "#f59e0b" : missed ? "#f59e0b" : "#22d3ee";
+            const label = mistaken ? `${ann.class_name} ${match?.mistake_score?.toFixed(2)}` : ann.class_name;
             return (
               <BoxFrame
                 key={`gt-${ann.id}`}
@@ -895,7 +1034,7 @@ function BoxLayer({
                 bbox={ann.bbox_xywh}
                 color={color}
                 dashed={colorByError && match?.outcome === "localization_miss"}
-                label={ann.class_name}
+                label={label}
                 showLabel={showScores || thick}
                 thick={thick}
                 selected={selectedKey === annotationKey(ann.id)}
@@ -986,6 +1125,38 @@ function BoxFrame({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function PolygonLayer({ image, annotations }: { image: ViewImage; annotations: ViewAnnotation[] }) {
+  const rings = annotations.filter((annotation) => annotation.polygon && annotation.polygon.length > 0);
+  if (rings.length === 0) {
+    return null;
+  }
+  return (
+    <svg
+      className="pointer-events-none absolute inset-0 h-full w-full"
+      viewBox={`0 0 ${image.width} ${image.height}`}
+      preserveAspectRatio="none"
+    >
+      {rings.map((annotation) =>
+        (annotation.polygon ?? []).map((ring, index) => {
+          const points = [];
+          for (let cursor = 0; cursor + 1 < ring.length; cursor += 2) {
+            points.push(`${ring[cursor]},${ring[cursor + 1]}`);
+          }
+          return (
+            <polygon
+              key={`${annotation.id}-${index}`}
+              points={points.join(" ")}
+              fill="rgba(34,211,238,0.15)"
+              stroke="#22d3ee"
+              strokeWidth={Math.max(image.width, image.height) / 400}
+            />
+          );
+        })
+      )}
+    </svg>
   );
 }
 

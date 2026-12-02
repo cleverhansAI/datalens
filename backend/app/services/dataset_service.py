@@ -5,6 +5,7 @@ from collections.abc import Callable
 from app.loaders.registry import loader_registry
 from app.models.schemas import DatasetCreateRequest
 from app.repositories import repo
+from app.services.quality_service import quality_service
 
 
 class DatasetService:
@@ -28,7 +29,7 @@ class DatasetService:
                         progress_callback(1.0, "Using saved dataset")
                     return existing
         if progress_callback:
-            progress_callback(0.01, "Validating COCO dataset")
+            progress_callback(0.01, "Validating dataset")
         validation = loader.validate(request.coco_json_path, options)
         if not validation.valid:
             raise ValueError("; ".join(validation.errors))
@@ -37,6 +38,7 @@ class DatasetService:
             options,
             progress_callback=progress_callback
         )
+        quality_service.fill_basic(result.images)
         dataset = repo.create_dataset(
             name=request.name or result.dataset_name,
             source_uri=result.source_uri,

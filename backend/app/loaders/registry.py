@@ -1,10 +1,12 @@
 from app.loaders.base import DatasetLoader
 from app.loaders.coco_loader import CocoDatasetLoader
+from app.loaders.voc_loader import VocDatasetLoader
+from app.loaders.yolo_loader import YoloDatasetLoader
 
 
 class LoaderRegistry:
     def __init__(self) -> None:
-        self._loaders: list[DatasetLoader] = [CocoDatasetLoader()]
+        self._loaders: list[DatasetLoader] = [YoloDatasetLoader(), VocDatasetLoader(), CocoDatasetLoader()]
 
     def resolve(self, source: str) -> DatasetLoader:
         for loader in self._loaders:

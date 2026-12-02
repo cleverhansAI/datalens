@@ -52,8 +52,16 @@ def delete_embedding_run(run_id: str):
 
 
 @router.get("/projection/{run_id}")
-def get_embedding_projection(run_id: str):
+def get_embedding_projection(run_id: str, method: str = "pca"):
     try:
-        return embedding_service.get_projection(run_id)
+        return embedding_service.get_projection(run_id, method=method)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/similar/{run_id}")
+def similar_embeddings(run_id: str, entity_id: int, limit: int = 50):
+    try:
+        return embedding_service.neighbors(run_id, entity_id, limit)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

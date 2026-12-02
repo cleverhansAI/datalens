@@ -115,14 +115,31 @@ class DataLensClient:
     def save_session(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._mode == "local":
             self._ensure_local()
+            from datetime import UTC, datetime
+
             from app.core.workspace import write_session
             from app.models.schemas import SessionState
 
             state = SessionState.model_validate(payload)
             stored = state.model_dump(mode="json")
+            stored["updated_at"] = datetime.now(tz=UTC).isoformat()
             write_session(self._store.data_root, stored)
             return stored
         return self._put("/session", payload)
+
+    def show(
+        self,
+        dataset_id: str,
+        view: dict[str, Any] | None = None,
+        predictions: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        current = self.get_session()
+        payload = {
+            "dataset_id": dataset_id,
+            "view": view if view is not None else current.get("view"),
+            "predictions": predictions if predictions is not None else current.get("predictions")
+        }
+        return self.save_session(payload)
 
     def load_predictions(self, dataset_id: str, path: str, name: str | None = None) -> dict[str, Any]:
         payload = {"path": path, "name": name}

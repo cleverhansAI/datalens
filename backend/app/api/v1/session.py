@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from pydantic import ValidationError
 
 from app.core.config import settings
-from app.core.workspace import read_session, write_session
+from app.core.workspace import _now_iso, read_session, write_session
 from app.models.schemas import SessionState
 from app.repositories import get_repo
 
@@ -30,5 +30,7 @@ def get_session() -> dict:
 
 @router.put("")
 def put_session(request: SessionState) -> SessionState:
-    write_session(_data_root(), request.model_dump(mode="json"))
-    return request
+    payload = request.model_dump(mode="json")
+    payload["updated_at"] = _now_iso()
+    write_session(_data_root(), payload)
+    return SessionState.model_validate(payload)

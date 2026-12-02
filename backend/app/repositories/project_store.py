@@ -125,6 +125,32 @@ class ProjectStore:
         images = [self._public_image(image) for image in bundle.images]
         return type(bundle)(dataset=bundle.dataset, images=images, annotations=bundle.annotations)
 
+    def set_tag(
+        self,
+        dataset_id: str,
+        *,
+        image_id: int,
+        annotation_id: int | None,
+        tag: str,
+        action: str
+    ) -> None:
+        self._require_dataset(dataset_id)
+        self._open(dataset_id).set_tag(
+            dataset_id,
+            image_id=image_id,
+            annotation_id=annotation_id,
+            tag=tag,
+            action=action
+        )
+
+    def update_image_appearance(
+        self,
+        dataset_id: str,
+        rows: list[tuple[int, float | None, float | None, str | None, float | None]]
+    ) -> None:
+        self._require_dataset(dataset_id)
+        self._open(dataset_id).update_image_appearance(dataset_id, rows)
+
     def list_image_targets(self, dataset_id: str, spec: ViewSpec) -> list[tuple[int, str]]:
         self._require_dataset(dataset_id)
         rows = self._open(dataset_id).list_image_targets(dataset_id, spec)

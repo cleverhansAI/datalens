@@ -24,25 +24,33 @@ class ExportService:
         os.makedirs(target_dir, exist_ok=True)
         ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
         out_path = Path(target_dir) / f"{dataset.name}_{ts}.json"
-        images = [
-            {
+        images = []
+        for image in result.images:
+            record = {
                 "id": image.id,
                 "file_name": image.file_path,
                 "width": image.width,
                 "height": image.height
             }
-            for image in result.images
-        ]
-        annotations = [
-            {
+            if image.tags:
+                record["tags"] = image.tags
+            for key, value in image.attributes.items():
+                record[key] = value
+            images.append(record)
+        annotations = []
+        for ann in result.annotations:
+            record = {
                 "id": ann.id,
                 "image_id": ann.image_id,
                 "category_id": ann.class_id,
                 "bbox": list(ann.bbox_xywh),
                 "area": ann.area
             }
-            for ann in result.annotations
-        ]
+            if ann.tags:
+                record["tags"] = ann.tags
+            if ann.polygon:
+                record["segmentation"] = ann.polygon
+            annotations.append(record)
         cat_map = {(ann.class_id, ann.class_name) for ann in result.annotations}
         categories = [{"id": class_id, "name": class_name} for class_id, class_name in sorted(cat_map)]
         with out_path.open("w", encoding="utf-8") as f:

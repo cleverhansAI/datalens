@@ -7,11 +7,11 @@ from collections import Counter
 from app.core.config import settings
 from app.models.schemas import (
     AnnotationRecord,
+    BoxCenterHeatmap,
     FilterClause,
     GroupCount,
     GtMatchRecord,
     ImageRecord,
-    BoxCenterHeatmap,
     ObjectCountBin,
     PredictionBoxRecord,
     PredictionFilter,
@@ -192,9 +192,14 @@ class ViewService:
         page_size = max(1, min(resolved_spec.page_size, settings.max_page_size))
         page_start = max(resolved_spec.page - 1, 0) * page_size
         page_end = page_start + page_size
-        page_images = resolved_view.images[page_start:page_end]
-        page_image_ids = {img.id for img in page_images}
-        page_annotations = [ann for ann in resolved_view.annotations if ann.image_id in page_image_ids]
+        if resolved_spec.unit == "object":
+            page_annotations = resolved_view.annotations[page_start:page_end]
+            page_image_ids = {ann.image_id for ann in page_annotations}
+            page_images = [image for image in resolved_view.images if image.id in page_image_ids]
+        else:
+            page_images = resolved_view.images[page_start:page_end]
+            page_image_ids = {img.id for img in page_images}
+            page_annotations = [ann for ann in resolved_view.annotations if ann.image_id in page_image_ids]
         predictions: list[PredictionBoxRecord] = []
         gt_matches: list[GtMatchRecord] = []
         if prediction_filter is not None and prediction_filter.active_run_id:
@@ -205,6 +210,7 @@ class ViewService:
             )
         return ViewResult(
             total=resolved_view.total,
+            unit=resolved_spec.unit,
             total_annotations=resolved_view.total_annotations,
             class_distribution=resolved_view.class_distribution,
             size_buckets_per_class=resolved_view.size_buckets_per_class,
@@ -248,7 +254,9 @@ class ViewService:
             annotations = [ann for ann in bundle.annotations if ann.image_id in image_ids]
 
         images = [image_by_id[i] for i in image_ids if i in image_by_id]
+        images, annotations = self._filter_by_tags(images, annotations, spec.filters)
         images = self._sort_images(images, spec.sort_by, spec.sort_desc)
+        images, annotations = self._apply_similarity(images, annotations, spec)
         bins, mean, median = _objects_per_image_summary(images, annotations)
         count_filters = [clause for clause in spec.filters if clause.field == "object_count"]
         if count_filters:
@@ -314,6 +322,14 @@ class ViewService:
                 filtered = [img for img in filtered if self._matches(img.directory_name, clause)]
             elif clause.field == "id":
                 filtered = [img for img in filtered if self._matches(img.id, clause)]
+            elif clause.field in {"blur", "brightness", "avg_hue"}:
+                filtered = [
+                    img for img in filtered
+                    if getattr(img, clause.field) is not None and self._matches(getattr(img, clause.field), clause)
+                ]
+            elif clause.field.startswith("attr."):
+                key = clause.field.removeprefix("attr.")
+                filtered = [img for img in filtered if self._matches(img.attributes.get(key), clause)]
         return filtered
 
     def _filter_annotations(self, annotations: list[AnnotationRecord], filters: list[FilterClause]) -> list[AnnotationRecord]:
@@ -330,10 +346,92 @@ class ViewService:
         return filtered
 
     def _image_filters(self, filters: list[FilterClause]) -> list[FilterClause]:
-        return [clause for clause in filters if clause.field in {"directory", "id"}]
+        return [
+            clause for clause in filters
+            if clause.field in {"directory", "id", "blur", "brightness", "avg_hue"} or clause.field.startswith("attr.")
+        ]
 
     def _annotation_filters(self, filters: list[FilterClause]) -> list[FilterClause]:
-        return [clause for clause in filters if clause.field not in {"directory", "object_count"}]
+        return [
+            clause for clause in filters
+            if clause.field in {"class", "area", "bbox_width", "bbox_height"}
+        ]
+
+    def _filter_by_tags(
+        self,
+        images: list[ImageRecord],
+        annotations: list[AnnotationRecord],
+        filters: list[FilterClause]
+    ) -> tuple[list[ImageRecord], list[AnnotationRecord]]:
+        tag_filters = [clause for clause in filters if clause.field == "tag"]
+        if not tag_filters:
+            return images, annotations
+        annotations_by_image: dict[int, list[AnnotationRecord]] = {}
+        for annotation in annotations:
+            annotations_by_image.setdefault(annotation.image_id, []).append(annotation)
+        kept_images = []
+        for image in images:
+            image_tags = set(image.tags)
+            box_tags = {tag for annotation in annotations_by_image.get(image.id, []) for tag in annotation.tags}
+            if all(self._matches_tag(image_tags | box_tags, clause) for clause in tag_filters):
+                kept_images.append(image)
+        kept_ids = {image.id for image in kept_images}
+        kept_annotations = [annotation for annotation in annotations if annotation.image_id in kept_ids]
+        return kept_images, kept_annotations
+
+    def _matches_tag(self, tags: set[str], clause: FilterClause) -> bool:
+        if clause.operator == "eq":
+            return str(clause.value) in tags
+        if clause.operator == "in":
+            values = clause.value if isinstance(clause.value, (list, tuple)) else [clause.value]
+            return any(str(value) in tags for value in values)
+        if clause.operator == "contains":
+            needle = str(clause.value).lower()
+            return any(needle in tag.lower() for tag in tags)
+        return self._matches(next(iter(tags), ""), clause)
+
+    def _apply_similarity(
+        self,
+        images: list[ImageRecord],
+        annotations: list[AnnotationRecord],
+        spec: ViewSpec
+    ) -> tuple[list[ImageRecord], list[AnnotationRecord]]:
+        if spec.similarity is None:
+            return images, annotations
+        from app.services.embedding_service import embedding_service
+
+        neighbors = embedding_service.neighbors(
+            spec.similarity.run_id,
+            spec.similarity.entity_id,
+            spec.similarity.limit
+        )
+        rank: dict[int, int] = {}
+        for index, item in enumerate(neighbors):
+            image_id = int(item["image_id"])
+            rank.setdefault(image_id, index)
+        ordered = [image for image in images if image.id in rank]
+        ordered.sort(key=lambda image: rank[image.id])
+        kept_ids = {image.id for image in ordered}
+        kept_annotations = [annotation for annotation in annotations if annotation.image_id in kept_ids]
+        if spec.unit == "object":
+            ranked_boxes: dict[tuple[int, tuple[float, ...]], int] = {}
+            for index, item in enumerate(neighbors):
+                bbox = item.get("bbox")
+                if not bbox:
+                    continue
+                key = (int(item["image_id"]), tuple(round(float(value), 3) for value in bbox))
+                ranked_boxes.setdefault(key, index)
+            if ranked_boxes:
+                matched = []
+                for annotation in kept_annotations:
+                    key = (annotation.image_id, tuple(round(float(value), 3) for value in annotation.bbox_xywh))
+                    rank_index = ranked_boxes.get(key)
+                    if rank_index is not None:
+                        matched.append((rank_index, annotation))
+                if matched:
+                    matched.sort(key=lambda item: item[0])
+                    kept_annotations = [annotation for _rank, annotation in matched]
+        return ordered, kept_annotations
 
     def _matches(self, value, clause: FilterClause) -> bool:
         if clause.operator == "eq":

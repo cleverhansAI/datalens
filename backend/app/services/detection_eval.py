@@ -68,6 +68,7 @@ class SliceStats:
     f1: float
     has_sliced_gt: bool
     has_false_alarm: bool
+    mistakenness: float = 0.0
 
 
 @dataclass(slots=True)
@@ -289,14 +290,15 @@ def slice_stats(
     iou_threshold: float,
     classes: set[str],
     max_side: float | None,
-    size: SizeWindow | None = None
+    size: SizeWindow | None = None,
+    min_side: float | None = None
 ) -> SliceStats:
     preds_by_id = {pred.id: pred for pred in image.preds}
     sliced = [
         gt for gt in image.gts
         if gt.outcome != "ignored"
         and _class_selected(gt.class_name, classes)
-        and _within_side(gt.bbox, max_side)
+        and _within_side(gt.bbox, max_side, min_side)
         and _bbox_in_size(gt.bbox, size)
     ]
     matched_ids: list[int] = []
@@ -334,7 +336,19 @@ def slice_stats(
         mean_iou=(sum(ious) / len(ious)) if ious else 0.0,
         f1=f1,
         has_sliced_gt=gt_count > 0,
-        has_false_alarm=fp_count > 0 and gt_count == 0
+        has_false_alarm=fp_count > 0 and gt_count == 0,
+        mistakenness=max(
+            (
+                gt_mistake_score(
+                    gt,
+                    image.preds,
+                    iou_threshold=iou_threshold,
+                    score_threshold=score_threshold
+                )
+                for gt in sliced
+            ),
+            default=0.0
+        )
     )
 
 
@@ -349,19 +363,31 @@ def select_image_ids(
     false_alarms: bool,
     compare: bool,
     class_or_size: bool,
-    bin_ids: set[int] | None
+    bin_ids: set[int] | None,
+    confusion_ids: set[int] | None = None
 ) -> list[int] | None:
+    mistake_rank = metric == "mistakenness"
     restricts = any((
         class_or_size,
         percentile is not None,
         false_alarms,
         compare,
-        bin_ids is not None
+        bin_ids is not None,
+        confusion_ids is not None,
+        mistake_rank
     ))
     if not restricts:
         return None
-    if bin_ids is not None and not any((class_or_size, percentile is not None, false_alarms, compare)):
-        return [image_id for image_id in candidate_ids if image_id in bin_ids]
+
+    def apply_sets(ids: list[int]) -> list[int]:
+        if bin_ids is not None:
+            ids = [image_id for image_id in ids if image_id in bin_ids]
+        if confusion_ids is not None:
+            ids = [image_id for image_id in ids if image_id in confusion_ids]
+        return ids
+
+    if not any((class_or_size, percentile is not None, false_alarms, compare, mistake_rank)):
+        return apply_sets(list(candidate_ids))
 
     with_gt: list[SliceStats] = []
     false_alarm_ids: list[int] = []
@@ -375,12 +401,14 @@ def select_image_ids(
         elif false_alarms and _include_false_alarm(stats, other_stats, compare):
             false_alarm_ids.append(image_id)
 
-    use_gt_set = class_or_size or percentile is not None or compare
+    use_gt_set = class_or_size or percentile is not None or compare or mistake_rank
     ranked: list[int] = []
     if use_gt_set:
         if percentile is not None:
             chosen = _take_percentile(with_gt, metric=metric, percentile=percentile, worst=worst)
             ranked = [stats.image_id for stats in _order_stats(chosen, metric=metric, worst=worst)]
+        elif mistake_rank:
+            ranked = [stats.image_id for stats in _order_stats(with_gt, metric=metric, worst=worst)]
         else:
             chosen_ids = {stats.image_id for stats in with_gt}
             ranked = [image_id for image_id in candidate_ids if image_id in chosen_ids]
@@ -393,9 +421,7 @@ def select_image_ids(
             ranked.extend(image_id for image_id in false_alarm_ids if image_id not in seen)
         else:
             ranked = false_alarm_ids
-    if bin_ids is not None:
-        ranked = [image_id for image_id in ranked if image_id in bin_ids]
-    return ranked
+    return apply_sets(ranked)
 
 
 def display_gt_outcome(
@@ -464,7 +490,8 @@ def collect_failure_targets(
     max_side: float | None,
     outcomes: set[str],
     max_crops: int,
-    size: SizeWindow | None = None
+    size: SizeWindow | None = None,
+    min_side: float | None = None
 ) -> list[FailureTarget]:
     grouped: dict[str, list[FailureTarget]] = {outcome: [] for outcome in outcomes}
     allowed = set(image_ids)
@@ -487,7 +514,7 @@ def collect_failure_targets(
                 )
             )
         for gt in image.gts:
-            if not _class_selected(gt.class_name, classes) or not _within_side(gt.bbox, max_side):
+            if not _class_selected(gt.class_name, classes) or not _within_side(gt.bbox, max_side, min_side):
                 continue
             if not _bbox_in_size(gt.bbox, size):
                 continue
@@ -906,6 +933,40 @@ def _size_bin_recall(
     return rows
 
 
+def _confusion_pairs(
+    image: ImageEval,
+    score_threshold: float,
+    size: SizeWindow | None,
+    classes: set[str] | None
+) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    gts_by_id = {gt.id: gt for gt in image.gts}
+    preds_by_id = {pred.id: pred for pred in image.preds}
+    for pred in image.preds:
+        role = _prediction_role(pred, gts_by_id, score_threshold, classes, size)
+        if role == "tp":
+            pairs.append((pred.class_name, pred.class_name))
+        elif role == "fp" and pred.outcome == "class_confusion":
+            pairs.append((pred.overlap_gt_class or "background", pred.class_name))
+        elif role == "fp":
+            pairs.append(("background", pred.class_name))
+    for gt in image.gts:
+        if gt.outcome == "ignored" or not _bbox_in_size(gt.bbox, size):
+            continue
+        if not _class_selected(gt.class_name, classes or set()):
+            continue
+        matched_pred = preds_by_id.get(gt.matched_pred_id) if gt.matched_pred_id is not None else None
+        covered = (
+            gt.outcome == "tp"
+            and gt.matched_score >= score_threshold
+            and matched_pred is not None
+            and _prediction_role(matched_pred, gts_by_id, score_threshold, None, size) == "tp"
+        )
+        if not covered:
+            pairs.append((gt.class_name, "missed"))
+    return pairs
+
+
 def _confusion(
     matches: dict[int, ImageEval],
     score_threshold: float,
@@ -914,30 +975,8 @@ def _confusion(
 ) -> list[ConfusionCell]:
     counts: dict[tuple[str, str], int] = defaultdict(int)
     for image in matches.values():
-        gts_by_id = {gt.id: gt for gt in image.gts}
-        preds_by_id = {pred.id: pred for pred in image.preds}
-        for pred in image.preds:
-            role = _prediction_role(pred, gts_by_id, score_threshold, classes, size)
-            if role == "tp":
-                counts[(pred.class_name, pred.class_name)] += 1
-            elif role == "fp" and pred.outcome == "class_confusion":
-                counts[(pred.overlap_gt_class or "background", pred.class_name)] += 1
-            elif role == "fp":
-                counts[("background", pred.class_name)] += 1
-        for gt in image.gts:
-            if gt.outcome == "ignored" or not _bbox_in_size(gt.bbox, size):
-                continue
-            if not _class_selected(gt.class_name, classes or set()):
-                continue
-            matched_pred = preds_by_id.get(gt.matched_pred_id) if gt.matched_pred_id is not None else None
-            covered = (
-                gt.outcome == "tp"
-                and gt.matched_score >= score_threshold
-                and matched_pred is not None
-                and _prediction_role(matched_pred, gts_by_id, score_threshold, None, size) == "tp"
-            )
-            if not covered:
-                counts[(gt.class_name, "missed")] += 1
+        for pair in _confusion_pairs(image, score_threshold, size, classes):
+            counts[pair] += 1
     cells = [
         ConfusionCell(gt_class=gt_class, pred_class=pred_class, count=count)
         for (gt_class, pred_class), count in counts.items()
@@ -1037,7 +1076,7 @@ def _order_stats(stats: list[SliceStats], *, metric: str, worst: bool) -> list[S
 
 def _badness(stats: SliceStats, metric: str) -> tuple[float, int, float, int]:
     value = _metric_value(stats, metric)
-    if metric in {"miss_rate", "fp_count"}:
+    if metric in {"miss_rate", "fp_count", "mistakenness"}:
         value = -value
     return (value, -stats.fn_count, stats.mean_iou, stats.image_id)
 
@@ -1049,6 +1088,8 @@ def _metric_value(stats: SliceStats, metric: str) -> float:
         return float(stats.fp_count)
     if metric == "f1":
         return stats.f1
+    if metric == "mistakenness":
+        return stats.mistakenness
     return stats.miss_rate
 
 
@@ -1117,10 +1158,54 @@ def _class_selected(class_name: str, classes: set[str]) -> bool:
     return not classes or class_name in classes
 
 
-def _within_side(bbox: tuple[float, float, float, float], max_side: float | None) -> bool:
+def gt_mistake_score(
+    gt: GtEval,
+    preds: list[PredEval],
+    *,
+    iou_threshold: float,
+    score_threshold: float
+) -> float:
+    if gt.outcome == "ignored":
+        return 0.0
+    best = 0.0
+    for pred in preds:
+        if pred.score < score_threshold or pred.class_name == gt.class_name:
+            continue
+        if box_iou(pred.bbox, gt.bbox) >= iou_threshold:
+            best = max(best, pred.score)
+    return best
+
+
+def images_for_confusion(
+    matches: dict[int, ImageEval],
+    *,
+    gt_class: str,
+    pred_class: str,
+    score_threshold: float,
+    classes: set[str] | None,
+    size: SizeWindow | None
+) -> set[int]:
+    wanted = (gt_class, pred_class)
+    return {
+        image_id
+        for image_id, image in matches.items()
+        if wanted in _confusion_pairs(image, score_threshold, size, classes)
+    }
+
+
+def _within_side(
+    bbox: tuple[float, float, float, float],
+    max_side: float | None,
+    min_side: float | None = None
+) -> bool:
+    side = max(bbox[2], bbox[3])
+    if min_side is not None and side < min_side:
+        return False
     if max_side is None:
         return True
-    return max(bbox[2], bbox[3]) <= max_side
+    if min_side is not None:
+        return side < max_side
+    return side <= max_side
 
 
 def _bbox_in_size(bbox: tuple[float, float, float, float], size: SizeWindow | None) -> bool:

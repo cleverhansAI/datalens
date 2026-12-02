@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,6 +37,7 @@ import {
   type PredictionSummary,
   type RunRecord,
   type SavedView,
+  type SimilarityAnchor,
   type TaskStatus as ApiTaskStatus,
   type ObjectCountFilter,
   type ViewFilter,
@@ -69,8 +71,12 @@ export default function HomePage() {
   const [embeddingGalleryLoading, setEmbeddingGalleryLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const galleryPageRef = useRef(1);
+  const viewGenerationRef = useRef(0);
+  const galleryAbortRef = useRef<AbortController | null>(null);
   const embeddingGalleryPageRef = useRef(0);
   const embeddingGalleryRequestRef = useRef(0);
+  const embeddingGalleryAbortRef = useRef<AbortController | null>(null);
+  const [viewReloadTick, setViewReloadTick] = useState(0);
   const embeddingFocusIdsRef = useRef<number[] | null>(null);
   const [imageStats, setImageStats] = useState<ImageStats | null>(null);
   const [objectStats, setObjectStats] = useState<ObjectStats | null>(null);
@@ -84,6 +90,13 @@ export default function HomePage() {
   const [selectedSavedViewId, setSelectedSavedViewId] = useState<string>("");
   const [directoryFilter, setDirectoryFilter] = useState<string[]>([]);
   const [classFilter, setClassFilter] = useState<string[]>([]);
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [attributeFilters, setAttributeFilters] = useState<ViewFilter[]>([]);
+  const [imageIdFilter, setImageIdFilter] = useState<number[] | null>(null);
+  const [qualityFilters, setQualityFilters] = useState<ViewFilter[]>([]);
+  const [galleryUnit, setGalleryUnit] = useState<"image" | "object">("image");
+  const [similarity, setSimilarity] = useState<SimilarityAnchor | null>(null);
+  const [projectionMethod, setProjectionMethod] = useState<"pca" | "umap">("pca");
   const [objectCountFilter, setObjectCountFilter] = useState<ObjectCountFilter | null>(null);
   const [density, setDensity] = useState<GalleryDensity>("comfortable");
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -128,6 +141,11 @@ export default function HomePage() {
   const followLatestEmbeddingRef = useRef(false);
   const activeEmbeddingRunIdRef = useRef<string | null>(null);
   const embeddingTaskIdRef = useRef<string | null>(null);
+  const projectionMethodRef = useRef(projectionMethod);
+  const lastSessionWriteRef = useRef(0);
+  const viewRevisionRef = useRef(0);
+  const savedViewRevisionRef = useRef(0);
+  projectionMethodRef.current = projectionMethod;
   activeEmbeddingRunIdRef.current = activeEmbeddingRunId;
   embeddingTaskIdRef.current = embeddingTaskId;
 
@@ -204,6 +222,9 @@ export default function HomePage() {
         if (session.predictions && session.predictions.dataset_id === session.dataset_id) {
           pendingPredictionsRef.current = session.predictions;
         }
+        if (session.updated_at) {
+          lastSessionWriteRef.current = sessionMillis(session.updated_at);
+        }
       })
       .catch(() => undefined)
       .finally(() => {
@@ -229,6 +250,12 @@ export default function HomePage() {
     setDirectoryFilter([]);
     setClassFilter([]);
     setObjectCountFilter(null);
+    setTagFilter([]);
+    setAttributeFilters([]);
+    setQualityFilters([]);
+    setImageIdFilter(null);
+    setSimilarity(null);
+    setGalleryUnit("image");
     setBboxWidthRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setBboxHeightRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setView(null);
@@ -263,10 +290,9 @@ export default function HomePage() {
 
   if (datasetId !== boundPredictionDataset) {
     const savedPredictions = pendingPredictionsRef.current;
-        if (savedPredictions && savedPredictions.dataset_id === datasetId) {
-          const restored = settingsFromSession(savedPredictions);
-          setPredictionSettings({ ...restored, activeRunId: "", visibleRunIds: [] });
-          setPredictionsCollapsed(!(savedPredictions.active_run_id || savedPredictions.visible_run_ids.length > 0));
+    if (savedPredictions && savedPredictions.dataset_id === datasetId) {
+      setPredictionSettings(settingsFromSession(savedPredictions));
+      setPredictionsCollapsed(!(savedPredictions.active_run_id || savedPredictions.visible_run_ids.length > 0));
     } else if (datasetId) {
       setPredictionSettings(defaultPredictionSettings());
       setPredictionsCollapsed(true);
@@ -316,15 +342,34 @@ export default function HomePage() {
         bboxWidthRange,
         bboxWidthLimit,
         bboxHeightRange,
-        bboxHeightLimit
-      ),
+        bboxHeightLimit,
+        tagFilter,
+        attributeFilters,
+        imageIdFilter
+      ).concat(qualityFilters),
       group_by: null,
       sort_by: null,
       sort_desc: false,
       page: 1,
-      page_size: FULL_VIEW_PAGE_SIZE
+      page_size: FULL_VIEW_PAGE_SIZE,
+      unit: galleryUnit,
+      similarity
     }),
-    [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange, classFilter, directoryFilter, objectCountFilter]
+    [
+      attributeFilters,
+      bboxHeightLimit,
+      bboxHeightRange,
+      bboxWidthLimit,
+      bboxWidthRange,
+      classFilter,
+      directoryFilter,
+      galleryUnit,
+      imageIdFilter,
+      objectCountFilter,
+      qualityFilters,
+      similarity,
+      tagFilter
+    ]
   );
   const predictionFilter = useMemo(
     () => buildPredictionFilter(predictionSettings, predictionRuns),
@@ -346,7 +391,11 @@ export default function HomePage() {
       predictionSettings.worst,
       predictionSettings.falseAlarms,
       predictionSettings.compareRunId,
-      predictionSettings.scoreBin
+      predictionSettings.scoreBin,
+      predictionSettings.confusionGt,
+      predictionSettings.confusionPred,
+      predictionSettings.minSide,
+      predictionSettings.maxSide
     ]
   );
   const predictionColors = useMemo(() => {
@@ -366,8 +415,9 @@ export default function HomePage() {
     return Array.from(names).sort((left, right) => left.localeCompare(right));
   }, [objectStats, predictionSummary]);
   const isViewUpdating = loading;
-  const hasActiveViewFilters = currentViewSpec.filters.length > 0;
-  const currentViewTitle = activeSavedView?.name ?? (hasActiveViewFilters ? "Filtered Dataset View" : "Full Dataset View");
+  const hasSimilarity = similarity != null;
+  const hasActiveViewFilters = currentViewSpec.filters.length > 0 || hasSimilarity;
+  const currentViewTitle = activeSavedView?.name ?? (hasSimilarity ? "Similar images" : hasActiveViewFilters ? "Filtered Dataset View" : "Full Dataset View");
   const currentViewSummary = useMemo(() => {
     const parts: string[] = [];
     if (activeSavedView) {
@@ -388,6 +438,15 @@ export default function HomePage() {
     if (!isFullRange(bboxWidthRange, bboxWidthLimit) || !isFullRange(bboxHeightRange, bboxHeightLimit)) {
       parts.push(`Boxes: ${bboxFilterSummary}`);
     }
+    if (tagFilter.length > 0) {
+      parts.push(`Tags: ${tagFilter.join(", ")}`);
+    }
+    if (imageIdFilter && imageIdFilter.length > 0) {
+      parts.push(`Images: ${imageIdFilter.length.toLocaleString()} selected`);
+    }
+    if (similarity) {
+      parts.push(`Similar images: ${similarity.limit}`);
+    }
     return parts;
   }, [
     activeSavedView,
@@ -398,17 +457,18 @@ export default function HomePage() {
     bboxWidthRange,
     classFilter.length,
     classFilterSummary,
+    imageIdFilter,
     objectCountFilter,
+    similarity,
+    tagFilter,
     directoryFilter.length,
     directoryFilterSummary
   ]);
   const embeddingImageIds = useMemo(() => {
-    if (projection.length === 0) {
+    if (projection.length === 0 || embeddingSelection.length === 0) {
       return null;
     }
-    const source = embeddingSelection.length > 0
-      ? embeddingSelection
-      : projection.map((point) => point.image_id ?? point.entity_id);
+    const source = embeddingSelection;
     const ids: number[] = [];
     const seen = new Set<number>();
     for (const id of source) {
@@ -420,6 +480,7 @@ export default function HomePage() {
     return ids;
   }, [embeddingSelection, projection]);
   const galleryEmbeddingIds = embeddingImageIds;
+  const showEmbeddingGallery = galleryEmbeddingIds != null && similarity == null;
   embeddingFocusIdsRef.current = galleryEmbeddingIds;
   const embeddingGalleryFilters = useMemo(
     () => currentViewSpec.filters.filter((filter) => filter.field !== "directory"),
@@ -465,18 +526,72 @@ export default function HomePage() {
     };
   }, [view]);
 
+  const bboxWidthLimitRef = useRef(bboxWidthLimit);
   useEffect(() => {
-    setBboxWidthRange((prev) => clampRange(prev, bboxWidthLimit));
+    setBboxWidthRange((prev) => {
+      const previousLimit = bboxWidthLimitRef.current;
+      bboxWidthLimitRef.current = bboxWidthLimit;
+      if (prev.min <= 0 && prev.max >= previousLimit) {
+        return { min: 0, max: bboxWidthLimit };
+      }
+      return clampRange(prev, bboxWidthLimit);
+    });
   }, [bboxWidthLimit]);
 
+  const bboxHeightLimitRef = useRef(bboxHeightLimit);
   useEffect(() => {
-    setBboxHeightRange((prev) => clampRange(prev, bboxHeightLimit));
+    setBboxHeightRange((prev) => {
+      const previousLimit = bboxHeightLimitRef.current;
+      bboxHeightLimitRef.current = bboxHeightLimit;
+      if (prev.min <= 0 && prev.max >= previousLimit) {
+        return { min: 0, max: bboxHeightLimit };
+      }
+      return clampRange(prev, bboxHeightLimit);
+    });
   }, [bboxHeightLimit]);
 
   const toggleClassFilter = useCallback((className: string) => {
     setClassFilter((current) =>
       current.includes(className) ? current.filter((value) => value !== className) : [...current, className]
     );
+  }, []);
+
+  const showSimilar = useCallback((anchorId: number) => {
+    if (!activeEmbeddingRunId) {
+      setMessage("Open an embedding before asking for similar images.");
+      return;
+    }
+    const point = projection.find((item) => item.entity_id === anchorId)
+      ?? projection.find((item) => (item.image_id ?? item.entity_id) === anchorId);
+    setEmbeddingSelection([]);
+    setSimilarity({ run_id: activeEmbeddingRunId, entity_id: point?.entity_id ?? anchorId, limit: 50 });
+    setImageIdFilter(null);
+    setMessage("Showing 50 similar images");
+  }, [activeEmbeddingRunId, projection]);
+
+  const changeTag = useCallback(async (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => {
+    if (!datasetId) {
+      return;
+    }
+    try {
+      await api.updateTag(datasetId, imageId, tag, action, annotationId);
+      setView((current) => retagView(current, imageId, annotationId, tag, action));
+      const nextStats = await api.imageStats(datasetId);
+      setImageStats(nextStats);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }, [datasetId]);
+
+  const showIdGroup = useCallback((imageIds: number[], emptyMessage: string) => {
+    const unique = Array.from(new Set(imageIds));
+    if (unique.length === 0) {
+      setMessage(emptyMessage);
+      setImageIdFilter(null);
+      return;
+    }
+    setImageIdFilter(unique);
+    setMessage(`Showing ${unique.length} images`);
   }, []);
 
   const applyViewSpec = useCallback(
@@ -486,6 +601,11 @@ export default function HomePage() {
       setObjectCountFilter(extractObjectCountFilter(spec.filters));
       setBboxWidthRange(extractRangeFromFilters(spec.filters, "bbox_width", bboxWidthLimit));
       setBboxHeightRange(extractRangeFromFilters(spec.filters, "bbox_height", bboxHeightLimit));
+      setTagFilter(extractTagFilter(spec.filters));
+      setAttributeFilters(spec.filters.filter((filter) => filter.field.startsWith("attr.")));
+      setImageIdFilter(extractImageIdFilter(spec.filters));
+      setGalleryUnit(spec.unit === "object" ? "object" : "image");
+      setSimilarity(spec.similarity ?? null);
     },
     [bboxHeightLimit, bboxWidthLimit]
   );
@@ -503,18 +623,76 @@ export default function HomePage() {
   }, [applyViewSpec, datasetId, sessionLoaded]);
 
   useEffect(() => {
+    if (!sessionReady) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void api.getSession().then((session) => {
+        const localDirty = viewRevisionRef.current !== savedViewRevisionRef.current;
+        const remoteTime = sessionMillis(session.updated_at);
+        if (localDirty || remoteTime <= lastSessionWriteRef.current) {
+          return;
+        }
+        lastSessionWriteRef.current = remoteTime;
+        const localDatasetId = datasetIdRef.current;
+        if (session.dataset_id && session.dataset_id !== localDatasetId) {
+          setDatasetId(session.dataset_id);
+        }
+        if (session.view && !sameView(session.view, currentViewSpecRef.current)) {
+          applyViewSpec(session.view);
+        }
+        const localSettings = predictionSettingsRef.current;
+        if (session.predictions) {
+          const incoming = settingsFromSession(session.predictions);
+          if (!sameSettings(incoming, localSettings)) {
+            setPredictionSettings(incoming);
+          }
+        } else if (localSettings.activeRunId) {
+          setPredictionSettings(defaultPredictionSettings());
+        }
+      }).catch(() => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [applyViewSpec, sessionReady]);
+
+  useEffect(() => {
+    viewRevisionRef.current += 1;
+  }, [currentViewSpec, datasetId, predictionSettings]);
+
+  useEffect(() => {
     if (!sessionReady || !datasetId) {
       return;
     }
+    const revision = viewRevisionRef.current;
     const timer = window.setTimeout(() => {
+      const pendingPredictions = pendingPredictionsRef.current;
+      const predictions = !predictionRunsReady.current
+        ? pendingPredictions && pendingPredictions.dataset_id === datasetId ? pendingPredictions : null
+        : predictionRuns.length > 0 ? sessionFromSettings(datasetId, predictionSettings) : null;
       void api.saveSession({
         dataset_id: datasetId,
         view: currentViewSpec,
-        predictions: predictionRuns.length > 0 ? sessionFromSettings(datasetId, predictionSettings) : null
+        predictions
+      }).then((saved) => {
+        if (viewRevisionRef.current !== revision) {
+          return;
+        }
+        savedViewRevisionRef.current = revision;
+        const written = sessionMillis(saved.updated_at);
+        if (written > 0) {
+          lastSessionWriteRef.current = written;
+        }
       }).catch(() => undefined);
     }, 500);
     return () => window.clearTimeout(timer);
   }, [currentViewSpec, datasetId, predictionRuns.length, predictionSettings, sessionReady]);
+
+  const currentViewSpecRef = useRef(currentViewSpec);
+  currentViewSpecRef.current = currentViewSpec;
+  const predictionSettingsRef = useRef(predictionSettings);
+  predictionSettingsRef.current = predictionSettings;
+  const datasetIdRef = useRef(datasetId);
+  datasetIdRef.current = datasetId;
 
   const buildViewRequest = useCallback(
     (spec: ViewSpec, filter: PredictionFilter | null): ViewQueryRequest | ViewSpec => {
@@ -542,46 +720,73 @@ export default function HomePage() {
     [activeSavedView]
   );
 
-  const loadView = useCallback(async () => {
-    if (!datasetId) {
+  useLayoutEffect(() => {
+    if (!datasetId || !sessionReady) {
       return;
     }
+    const generation = ++viewGenerationRef.current;
+    galleryAbortRef.current?.abort();
+    const controller = new AbortController();
+    galleryAbortRef.current = controller;
+    const signal = controller.signal;
     galleryPageRef.current = 1;
+    setLoadingMore(false);
     setLoading(true);
     setMessage("Loading current view...");
-    try {
-      const result = await api.queryView(
-        datasetId,
-        buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter)
-      );
-      const summary = predictionFilter
-        ? await api.predictionSummary(datasetId, {
-            run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
-            score_threshold: predictionFilter.score_threshold,
-            iou_threshold: predictionFilter.iou_threshold,
-            ignored_classes: predictionFilter.ignored_classes,
-            class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
-            class_names: predictionFilter.classes,
-            min_width: predictionFilter.min_width,
-            max_width: predictionFilter.max_width,
-            min_height: predictionFilter.min_height,
-            max_height: predictionFilter.max_height
-          })
-        : null;
-      setView(result);
-      setPredictionSummary(summary);
-      setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
-    } catch (e) {
-      setMessage(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter]);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await api.queryView(
+            datasetId,
+            buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
+            signal
+          );
+          const summary = predictionFilter
+            ? await api.predictionSummary(datasetId, {
+                run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
+                score_threshold: predictionFilter.score_threshold,
+                iou_threshold: predictionFilter.iou_threshold,
+                ignored_classes: predictionFilter.ignored_classes,
+                class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
+                class_names: predictionFilter.classes,
+                min_width: predictionFilter.min_width,
+                max_width: predictionFilter.max_width,
+                min_height: predictionFilter.min_height,
+                max_height: predictionFilter.max_height,
+                view: currentViewSpec
+              }, signal)
+            : null;
+          if (generation !== viewGenerationRef.current || signal.aborted) {
+            return;
+          }
+          setView(result);
+          setPredictionSummary(summary);
+          setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
+        } catch (error) {
+          if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
+            return;
+          }
+          setMessage(String(error));
+        } finally {
+          if (generation === viewGenerationRef.current && !signal.aborted) {
+            setLoading(false);
+          }
+        }
+      })();
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter, sessionReady, viewReloadTick]);
 
   const loadMoreImages = useCallback(async () => {
+    const generation = viewGenerationRef.current;
+    const signal = galleryAbortRef.current?.signal;
     const focusIds = embeddingFocusIdsRef.current;
-    if (focusIds) {
-      if (loadingMore || !datasetId || (embeddingGallery !== null && embeddingGallery.images.length >= embeddingGallery.total)) {
+    if (focusIds && !currentViewSpec.similarity) {
+      const embeddingSignal = embeddingGalleryAbortRef.current?.signal;
+      if (loadingMore || !datasetId || !embeddingSignal || embeddingSignal.aborted || (embeddingGallery !== null && embeddingGallery.images.length >= embeddingGallery.total)) {
         return;
       }
       const nextPage = embeddingGalleryPageRef.current + 1;
@@ -593,21 +798,31 @@ export default function HomePage() {
           focusIds,
           predictionFilter,
           embeddingGalleryFiltersRef.current,
-          nextPage
+          nextPage,
+          embeddingSignal
         );
-        if (requestId !== embeddingGalleryRequestRef.current) {
+        if (requestId !== embeddingGalleryRequestRef.current || embeddingSignal.aborted) {
           return;
         }
         embeddingGalleryPageRef.current = nextPage;
         setEmbeddingGallery((current) => mergeEmbeddingGalleryPage(current, page));
-      } catch (e) {
-        setMessage(String(e));
+      } catch (error) {
+        if (requestId === embeddingGalleryRequestRef.current && !embeddingSignal.aborted && !isAbortError(error)) {
+          setMessage(String(error));
+        }
       } finally {
-        setLoadingMore(false);
+        if (requestId === embeddingGalleryRequestRef.current) {
+          setLoadingMore(false);
+        }
       }
       return;
     }
-    if (!datasetId || !view || loadingMore || view.images.length >= view.total) {
+    if (!datasetId || !view || loadingMore || !signal || signal.aborted || generation !== viewGenerationRef.current) {
+      return;
+    }
+    const galleryLoaded = view.unit === "object" ? view.annotations.length : view.images.length;
+    const galleryTotal = view.unit === "object" ? view.total_annotations : view.total;
+    if (galleryLoaded >= galleryTotal) {
       return;
     }
     const nextPage = galleryPageRef.current + 1;
@@ -615,14 +830,22 @@ export default function HomePage() {
     try {
       const result = await api.queryView(
         datasetId,
-        buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE }, predictionFilter)
+        buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
+        signal
       );
+      if (generation !== viewGenerationRef.current || signal.aborted) {
+        return;
+      }
       galleryPageRef.current = nextPage;
       setView((current) => (current ? appendGalleryPage(current, result) : result));
-    } catch (e) {
-      setMessage(String(e));
+    } catch (error) {
+      if (generation === viewGenerationRef.current && !signal.aborted && !isAbortError(error)) {
+        setMessage(String(error));
+      }
     } finally {
-      setLoadingMore(false);
+      if (generation === viewGenerationRef.current) {
+        setLoadingMore(false);
+      }
     }
   }, [buildViewRequest, currentViewSpec, datasetId, embeddingGallery, loadingMore, predictionFilter, view]);
 
@@ -728,15 +951,6 @@ export default function HomePage() {
     }
   }, [predictionRuns]);
 
-  useEffect(() => {
-    if (!datasetId || !sessionReady) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void loadView();
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [datasetId, loadView, sessionReady]);
 
   useEffect(() => {
     if (!selectedSavedViewId) {
@@ -793,7 +1007,7 @@ export default function HomePage() {
     activeEmbeddingRunIdRef.current = runId;
     setActiveEmbeddingRunId(runId);
     setEmbeddingSelection([]);
-    const cached = projectionCacheRef.current.get(runId);
+    const cached = projectionCacheRef.current.get(`${runId}:${projectionMethodRef.current}`);
     if (cached) {
       setEmbeddingLoadingRunId(null);
       setProjection(cached);
@@ -808,8 +1022,8 @@ export default function HomePage() {
       setMessage("Loading saved embedding...");
     }
     try {
-      const projectionResult = await api.projection(runId);
-      projectionCacheRef.current.set(runId, projectionResult.points);
+      const projectionResult = await api.projection(runId, projectionMethodRef.current);
+      projectionCacheRef.current.set(`${runId}:${projectionMethodRef.current}`, projectionResult.points);
       if (requestId !== embeddingRequestRef.current || token !== datasetTokenRef.current) {
         return;
       }
@@ -874,11 +1088,11 @@ export default function HomePage() {
           if (shouldShow) {
             setMessage("Preparing embedding projection...");
           }
-          const projectionResult = await api.projection(runId);
+          const projectionResult = await api.projection(runId, projectionMethodRef.current);
           if (cancelled || token !== datasetTokenRef.current || embeddingTaskIdRef.current !== taskId) {
             return;
           }
-          projectionCacheRef.current.set(runId, projectionResult.points);
+          projectionCacheRef.current.set(`${runId}:${projectionMethodRef.current}`, projectionResult.points);
           setEmbeddingTaskStatus(nextStatus);
           if (shouldShow && followLatestEmbeddingRef.current) {
             embeddingRequestRef.current += 1;
@@ -922,18 +1136,21 @@ export default function HomePage() {
   useEffect(() => {
     const focusIds = galleryEmbeddingIds;
     const requestId = ++embeddingGalleryRequestRef.current;
+    embeddingGalleryAbortRef.current?.abort();
+    const controller = new AbortController();
+    embeddingGalleryAbortRef.current = controller;
+    const signal = controller.signal;
     embeddingGalleryPageRef.current = 1;
     if (!datasetId || !focusIds) {
       setEmbeddingGallery(null);
       setEmbeddingGalleryLoading(false);
-      return;
+      return () => controller.abort();
     }
     if (focusIds.length === 0) {
       setEmbeddingGallery(emptyEmbeddingGallery());
       setEmbeddingGalleryLoading(false);
-      return;
+      return () => controller.abort();
     }
-    let cancelled = false;
     setEmbeddingGalleryLoading(true);
     void (async () => {
       try {
@@ -942,24 +1159,25 @@ export default function HomePage() {
           focusIds,
           predictionFilter,
           embeddingGalleryFilters,
-          1
+          1,
+          signal
         );
-        if (cancelled || requestId !== embeddingGalleryRequestRef.current) {
+        if (signal.aborted || requestId !== embeddingGalleryRequestRef.current) {
           return;
         }
         setEmbeddingGallery(mergeEmbeddingGalleryPage(null, page));
       } catch (error) {
-        if (!cancelled && requestId === embeddingGalleryRequestRef.current) {
+        if (!signal.aborted && requestId === embeddingGalleryRequestRef.current && !isAbortError(error)) {
           setMessage(String(error));
         }
       } finally {
-        if (!cancelled && requestId === embeddingGalleryRequestRef.current) {
+        if (!signal.aborted && requestId === embeddingGalleryRequestRef.current) {
           setEmbeddingGalleryLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [datasetId, embeddingGalleryFilters, galleryEmbeddingIds, predictionFilter]);
 
@@ -1244,6 +1462,12 @@ export default function HomePage() {
     setDirectoryFilter([]);
     setClassFilter([]);
     setObjectCountFilter(null);
+    setTagFilter([]);
+    setAttributeFilters([]);
+    setQualityFilters([]);
+    setImageIdFilter(null);
+    setSimilarity(null);
+    setGalleryUnit("image");
     setBboxWidthRange({ min: 0, max: bboxWidthLimit });
     setBboxHeightRange({ min: 0, max: bboxHeightLimit });
     setEmbeddingSelection([]);
@@ -1413,7 +1637,7 @@ export default function HomePage() {
                   <dl className="space-y-2 text-sm">
                     <CompactStatRow
                       label="View"
-                      value={activeSavedView ? activeSavedView.name : hasActiveViewFilters ? "Custom filtered view" : "Full dataset view"}
+                      value={activeSavedView ? activeSavedView.name : hasSimilarity ? "Similar images" : hasActiveViewFilters ? "Custom filtered view" : "Full dataset view"}
                     />
                     <CompactStatRow
                       label="Embedding"
@@ -1435,8 +1659,8 @@ export default function HomePage() {
             datasetName={activeDataset?.name ?? null}
             savedViewName={activeSavedView?.name ?? null}
             summaryParts={currentViewSummary}
-            imageCount={galleryEmbeddingIds ? embeddingGallery?.total ?? galleryEmbeddingIds.length : view?.total ?? 0}
-            annotationCount={galleryEmbeddingIds ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
+            imageCount={showEmbeddingGallery ? embeddingGallery?.total ?? galleryEmbeddingIds?.length ?? 0 : view?.total ?? 0}
+            annotationCount={showEmbeddingGallery ? embeddingGallery?.total_annotations ?? 0 : view?.total_annotations ?? 0}
             statusLabel={currentViewStatusLabel}
             avgWidth={currentViewMetrics.avgWidth}
             avgHeight={currentViewMetrics.avgHeight}
@@ -1455,7 +1679,7 @@ export default function HomePage() {
               }
               loadSavedView(nextId);
             }}
-            onReloadView={() => void loadView()}
+            onReloadView={() => setViewReloadTick((current) => current + 1)}
             onClearEmbeddingFocus={clearEmbeddingFocus}
             onExportCurrentView={exportCurrentView}
             onResetToFullDatasetView={resetToFullDatasetView}
@@ -1655,6 +1879,155 @@ export default function HomePage() {
                     />
                   </div>
                 </FilterBlock>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className={`flex-1 rounded-lg border px-3 py-2 text-xs ${galleryUnit === "image" ? "border-cyan-400/50 text-cyan-100" : "border-slate-700 text-slate-300"}`}
+                    onClick={() => setGalleryUnit("image")}
+                  >
+                    Images
+                  </button>
+                  <button
+                    type="button"
+                    className={`flex-1 rounded-lg border px-3 py-2 text-xs ${galleryUnit === "object" ? "border-cyan-400/50 text-cyan-100" : "border-slate-700 text-slate-300"}`}
+                    onClick={() => setGalleryUnit("object")}
+                  >
+                    Objects
+                  </button>
+                </div>
+                {(imageStats?.tags ?? []).length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {(imageStats?.tags ?? []).map((tag) => {
+                      const selected = tagFilter.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          className={`rounded-full border px-2 py-1 text-xs ${selected ? "border-cyan-400/60 bg-cyan-400/10 text-cyan-100" : "border-slate-700 text-slate-300"}`}
+                          onClick={() => setTagFilter((current) => current.includes(tag) ? current.filter((value) => value !== tag) : [...current, tag])}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                {imageStats?.blur_max != null ? (
+                  <label className="block text-xs text-slate-400">
+                    Max blur
+                    <input
+                      className="input-surface mt-1 w-full px-2 py-1"
+                      type="number"
+                      onChange={(event) => setQualityFilters((current) => setQualityBound(current, "blur", "lte", event.target.value))}
+                    />
+                  </label>
+                ) : null}
+                {imageStats?.brightness_max != null ? (
+                  <label className="block text-xs text-slate-400">
+                    Min brightness
+                    <input
+                      className="input-surface mt-1 w-full px-2 py-1"
+                      type="number"
+                      onChange={(event) => setQualityFilters((current) => setQualityBound(current, "brightness", "gte", event.target.value))}
+                    />
+                  </label>
+                ) : null}
+                {(imageStats?.attributes ?? []).map((attribute) => (
+                  <div key={attribute.key} className="space-y-1">
+                    <p className="text-[11px] uppercase tracking-[0.14em] text-slate-500">{attribute.key}</p>
+                    {attribute.kind === "text" ? (
+                      <div className="flex flex-wrap gap-1">
+                        {(attribute.values ?? []).map((value) => {
+                          const selected = attributeFilters.some((filter) => filter.field === `attr.${attribute.key}` && filter.value === value);
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              className={`rounded-full border px-2 py-1 text-xs ${selected ? "border-cyan-400/60 text-cyan-100" : "border-slate-700 text-slate-300"}`}
+                              onClick={() => setAttributeFilters((current) => toggleAttributeValue(current, attribute.key, value))}
+                            >
+                              {value}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <input
+                          className="input-surface w-full px-2 py-1 text-xs"
+                          type="number"
+                          placeholder={String(attribute.min ?? "min")}
+                          onChange={(event) => setAttributeFilters((current) => setAttributeBound(current, attribute.key, "gte", event.target.value))}
+                        />
+                        <input
+                          className="input-surface w-full px-2 py-1 text-xs"
+                          type="number"
+                          placeholder={String(attribute.max ?? "max")}
+                          onChange={(event) => setAttributeFilters((current) => setAttributeBound(current, attribute.key, "lte", event.target.value))}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
+                <div className="flex flex-wrap gap-2">
+                  {similarity ? (
+                    <button type="button" className="text-xs text-cyan-200" onClick={() => setSimilarity(null)}>
+                      Clear similar
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="text-xs text-slate-300"
+                    onClick={() => {
+                      if (!datasetId) {
+                        return;
+                      }
+                      void api.duplicatesVisual(datasetId).then((groups) => {
+                        showIdGroup(groups.flatMap((group) => group.image_ids), "No duplicate images yet. Score images to fill perceptual hashes.");
+                      }).catch((error) => setMessage(String(error)));
+                    }}
+                  >
+                    Show duplicates
+                  </button>
+                  <button
+                    type="button"
+                    className="text-xs text-slate-300"
+                    onClick={() => {
+                      if (!datasetId) {
+                        return;
+                      }
+                      void api.splitLeaks(datasetId).then((leaks) => {
+                        showIdGroup(leaks.flatMap((leak) => leak.image_ids), "No split leaks in the current embedding.");
+                      }).catch((error) => setMessage(String(error)));
+                    }}
+                  >
+                    Split leaks
+                  </button>
+                  <button
+                    type="button"
+                    className="text-xs text-slate-300"
+                    onClick={() => {
+                      if (!datasetId) {
+                        return;
+                      }
+                      void api.scoreQuality(datasetId).then(async (task) => {
+                        let status = task;
+                        while (status.state === "queued" || status.state === "running") {
+                          await new Promise((resolve) => window.setTimeout(resolve, 800));
+                          status = await api.taskStatus(status.task_id);
+                        }
+                        if (status.state === "failed") {
+                          setMessage(status.message || "Image scoring failed");
+                          return;
+                        }
+                        setImageStats(await api.imageStats(datasetId));
+                        setMessage("Blur and brightness are ready to filter");
+                      }).catch((error) => setMessage(String(error)));
+                    }}
+                  >
+                    Score images
+                  </button>
+                </div>
               </div>
             ) : null}
           </section>
@@ -1750,7 +2123,7 @@ export default function HomePage() {
         <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
           <section>
             <StatsPanels
-              view={galleryEmbeddingIds ? embeddingGallery ?? view : view}
+              view={showEmbeddingGallery ? embeddingGallery ?? view : view}
               selectedClasses={classFilter}
               onClassToggle={toggleClassFilter}
               onClearClassSelection={() => setClassFilter([])}
@@ -1769,6 +2142,20 @@ export default function HomePage() {
               onClassSelect={(className) => setPredictionSettings((current) => ({ ...current, classes: [className] }))}
               onScoreSelect={(score) => setPredictionSettings((current) => ({ ...current, scoreThreshold: score }))}
               onBinSelect={(scoreBin) => setPredictionSettings((current) => ({ ...current, scoreBin }))}
+              selectedConfusion={
+                predictionSettings.confusionGt && predictionSettings.confusionPred
+                  ? { gt: predictionSettings.confusionGt, pred: predictionSettings.confusionPred }
+                  : null
+              }
+              selectedSizeLabel={predictionSettings.minSide == null ? null : sizeBinLabel(predictionSettings.minSide, predictionSettings.maxSide)}
+              onConfusionSelect={(gtClass, predClass) => setPredictionSettings((current) => {
+                const same = current.confusionGt === gtClass && current.confusionPred === predClass;
+                return { ...current, confusionGt: same ? null : gtClass, confusionPred: same ? null : predClass };
+              })}
+              onSizeBinSelect={(low, high) => setPredictionSettings((current) => {
+                const same = current.minSide === low && current.maxSide === high;
+                return { ...current, minSide: same ? null : low, maxSide: same ? null : high };
+              })}
             />
           ) : null}
           <section>
@@ -1777,7 +2164,21 @@ export default function HomePage() {
                 points={projection}
                 images={view?.images ?? []}
                 selectedEntityIds={embeddingSelection}
-                onSelectionChange={setEmbeddingSelection}
+                onSelectionChange={(ids) => {
+                  setEmbeddingSelection(ids);
+                  if (ids.length > 0) {
+                    setSimilarity(null);
+                  }
+                }}
+                onSimilar={showSimilar}
+                method={projectionMethod}
+                onMethodChange={(method) => {
+                  setProjectionMethod(method);
+                  if (activeEmbeddingRunId) {
+                    projectionMethodRef.current = method;
+                    void showEmbeddingRun(activeEmbeddingRunId);
+                  }
+                }}
                 caption={activeEmbeddingRun ? formatEmbeddingRunCaption(activeEmbeddingRun, savedViews) : null}
               />
             ) : embeddingLoadingRunId ? (
@@ -1785,10 +2186,27 @@ export default function HomePage() {
             ) : null}
           </section>
 
-          <section>
+          <section className="space-y-4">
+            {similarity ? (
+              <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
+                <div>
+                  <p className="text-sm font-medium text-slate-100">Similar images</p>
+                  <p className="mt-1 text-sm text-slate-400">
+                    The gallery is the {similarity.limit} images nearest to the one you chose, ranked by the open embedding.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="action-button-secondary px-3 py-2 text-sm font-medium"
+                  onClick={() => setSimilarity(null)}
+                >
+                  Back to the current filters
+                </button>
+              </div>
+            ) : null}
             <Board
-              view={galleryEmbeddingIds ? embeddingGallery : view}
-              loading={galleryEmbeddingIds ? embeddingGalleryLoading : loading}
+              view={showEmbeddingGallery ? embeddingGallery : view}
+              loading={showEmbeddingGallery ? embeddingGalleryLoading : loading}
               density={density}
               loadingMore={loadingMore}
               onLoadMore={() => void loadMoreImages()}
@@ -1798,6 +2216,9 @@ export default function HomePage() {
               showScores={predictionSettings.showScores}
               activeRunId={predictionSettings.activeRunId}
               runColors={predictionColors}
+              onSimilar={showSimilar}
+              similarReady={activeEmbeddingRunId != null}
+              onTag={(imageId, annotationId, tag, action) => void changeTag(imageId, annotationId, tag, action)}
             />
           </section>
         </div>
@@ -2621,7 +3042,10 @@ function buildCurrentFilters(
   bboxWidthRange: RangeFilterState,
   bboxWidthLimit: number,
   bboxHeightRange: RangeFilterState,
-  bboxHeightLimit: number
+  bboxHeightLimit: number,
+  tagFilter: string[],
+  attributeFilters: ViewFilter[],
+  imageIdFilter: number[] | null
 ): ViewFilter[] {
   const nextFilters: ViewFilter[] = [];
   if (directoryFilter.length === 1) {
@@ -2646,7 +3070,101 @@ function buildCurrentFilters(
     nextFilters.push({ field: "bbox_height", operator: "gte", value: bboxHeightRange.min });
     nextFilters.push({ field: "bbox_height", operator: "lte", value: bboxHeightRange.max });
   }
+  if (tagFilter.length === 1) {
+    nextFilters.push({ field: "tag", operator: "eq", value: tagFilter[0] });
+  } else if (tagFilter.length > 1) {
+    nextFilters.push({ field: "tag", operator: "in", value: tagFilter });
+  }
+  nextFilters.push(...attributeFilters);
+  if (imageIdFilter && imageIdFilter.length > 0) {
+    nextFilters.push({ field: "id", operator: "in", value: imageIdFilter });
+  }
   return nextFilters;
+}
+
+function extractTagFilter(filters: ViewFilter[]): string[] {
+  const tagFilter = filters.find((filter) => filter.field === "tag");
+  if (!tagFilter) {
+    return [];
+  }
+  if (tagFilter.operator === "eq" && typeof tagFilter.value === "string") {
+    return [tagFilter.value];
+  }
+  if (tagFilter.operator === "in" && Array.isArray(tagFilter.value)) {
+    return tagFilter.value.filter((value): value is string => typeof value === "string");
+  }
+  return [];
+}
+
+function extractImageIdFilter(filters: ViewFilter[]): number[] | null {
+  const idFilter = filters.find((filter) => filter.field === "id" && filter.operator === "in");
+  if (!idFilter || !Array.isArray(idFilter.value)) {
+    return null;
+  }
+  const ids = idFilter.value.filter((value): value is number => typeof value === "number");
+  return ids.length > 0 ? ids : null;
+}
+
+function setQualityBound(filters: ViewFilter[], field: "blur" | "brightness", operator: "gte" | "lte", raw: string): ViewFilter[] {
+  const rest = filters.filter((filter) => !(filter.field === field && filter.operator === operator));
+  if (raw.trim() === "") {
+    return rest;
+  }
+  const value = Number(raw);
+  if (Number.isNaN(value)) {
+    return rest;
+  }
+  return [...rest, { field, operator, value }];
+}
+
+function setAttributeBound(filters: ViewFilter[], key: string, operator: "gte" | "lte", raw: string): ViewFilter[] {
+  const field = `attr.${key}`;
+  const rest = filters.filter((filter) => !(filter.field === field && filter.operator === operator));
+  if (raw.trim() === "") {
+    return rest;
+  }
+  const value = Number(raw);
+  if (Number.isNaN(value)) {
+    return rest;
+  }
+  return [...rest, { field, operator, value }];
+}
+
+function toggleAttributeValue(filters: ViewFilter[], key: string, value: string): ViewFilter[] {
+  const field = `attr.${key}`;
+  const exists = filters.some((filter) => filter.field === field && filter.value === value);
+  if (exists) {
+    return filters.filter((filter) => !(filter.field === field && filter.value === value));
+  }
+  return [...filters, { field, operator: "eq", value }];
+}
+
+function retagView(
+  view: ViewResult | null,
+  imageId: number,
+  annotationId: number | null,
+  tag: string,
+  action: "add" | "remove"
+): ViewResult | null {
+  if (!view) {
+    return view;
+  }
+  const nextTags = (tags: string[] | undefined) => {
+    const current = tags ?? [];
+    if (action === "remove") {
+      return current.filter((value) => value !== tag);
+    }
+    return current.includes(tag) ? current : [...current, tag];
+  };
+  return {
+    ...view,
+    images: view.images.map((image) => image.id === imageId && annotationId == null ? { ...image, tags: nextTags(image.tags) } : image),
+    annotations: view.annotations.map((annotation) => annotation.id === annotationId ? { ...annotation, tags: nextTags(annotation.tags) } : annotation)
+  };
+}
+
+function sizeBinLabel(low: number, high: number | null): string {
+  return high == null ? `${Math.round(low)}+` : `${Math.round(low)}-${Math.round(high)}`;
 }
 
 function extractDirectoryFilter(filters: ViewFilter[]): string[] {
@@ -2720,6 +3238,45 @@ function areViewSpecsEqual(left: ViewSpec, right: ViewSpec): boolean {
   return withoutGrouping(left) === withoutGrouping(right);
 }
 
+function sessionMillis(value: string | null | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function sameView(left: ViewSpec, right: ViewSpec): boolean {
+  const normalize = (spec: ViewSpec) => stableJson({
+    filters: spec.filters ?? [],
+    group_by: spec.group_by ?? null,
+    sort_by: spec.sort_by ?? null,
+    sort_desc: Boolean(spec.sort_desc),
+    unit: spec.unit ?? "image",
+    similarity: spec.similarity ?? null
+  });
+  return normalize(left) === normalize(right);
+}
+
+function sameSettings(left: PredictionSettings, right: PredictionSettings): boolean {
+  return stableJson(left) === stableJson(right);
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(sortJson(value));
+}
+
+function sortJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sortJson(item));
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right));
+    return Object.fromEntries(entries.map(([key, item]) => [key, sortJson(item)]));
+  }
+  return value;
+}
+
 function appendGalleryPage(current: ViewResult, next: ViewResult): ViewResult {
   const imageIds = new Set(current.images.map((image) => image.id));
   const annotationIds = new Set(current.annotations.map((annotation) => annotation.id));
@@ -2773,7 +3330,8 @@ async function fetchEmbeddingImagePage(
   imageIds: number[],
   predictionFilter: PredictionFilter | null,
   classFilters: ViewFilter[],
-  pageNumber: number
+  pageNumber: number,
+  signal?: AbortSignal
 ): Promise<ViewResult> {
   const spec: ViewSpec = {
     filters: [{ field: "id", operator: "in", value: imageIds }, ...classFilters],
@@ -2783,7 +3341,11 @@ async function fetchEmbeddingImagePage(
     page: pageNumber,
     page_size: GALLERY_PAGE_SIZE
   };
-  return api.queryView(datasetId, predictionFilter ? { spec, prediction_filter: predictionFilter } : spec);
+  return api.queryView(datasetId, predictionFilter ? { spec, prediction_filter: predictionFilter } : spec, signal);
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
 }
 
 function mergeEmbeddingGalleryPage(current: ViewResult | null, page: ViewResult): ViewResult {
@@ -2894,7 +3456,8 @@ function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun
     iou_threshold: settings.iouThreshold,
     ignored_classes: settings.ignoredText.split(",").map((value) => value.trim()).filter(Boolean),
     classes: settings.classes,
-    max_side: null,
+    max_side: settings.maxSide,
+    min_side: settings.minSide,
     min_width: settings.minWidth,
     max_width: settings.maxWidth,
     min_height: settings.minHeight,
@@ -2904,7 +3467,9 @@ function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun
     worst: settings.worst,
     false_alarms: settings.falseAlarms,
     compare_run_id: settings.compareRunId || null,
-    score_bin: settings.scoreBin
+    score_bin: settings.scoreBin,
+    confusion_gt: settings.confusionGt,
+    confusion_pred: settings.confusionPred
   };
 }
 
@@ -2922,6 +3487,10 @@ function settingsFromSession(session: PredictionSession): PredictionSettings {
     minHeight: session.min_height ?? null,
     maxHeight: session.max_height ?? session.max_side ?? null,
     metric: session.metric,
+    confusionGt: session.confusion_gt ?? null,
+    confusionPred: session.confusion_pred ?? null,
+    minSide: session.min_side ?? null,
+    maxSide: session.max_side ?? null,
     rankEnabled: session.percentile != null,
     percentile: session.percentile ?? 10,
     worst: session.worst,
@@ -2946,7 +3515,8 @@ function sessionFromSettings(datasetId: string, settings: PredictionSettings): P
     iou_threshold: settings.iouThreshold,
     ignored_classes: settings.ignoredText.split(",").map((value) => value.trim()).filter(Boolean),
     classes: settings.classes,
-    max_side: null,
+    max_side: settings.maxSide,
+    min_side: settings.minSide,
     min_width: settings.minWidth,
     max_width: settings.maxWidth,
     min_height: settings.minHeight,
@@ -2957,6 +3527,8 @@ function sessionFromSettings(datasetId: string, settings: PredictionSettings): P
     false_alarms: settings.falseAlarms,
     compare_run_id: settings.compareRunId || null,
     score_bin: settings.scoreBin,
+    confusion_gt: settings.confusionGt,
+    confusion_pred: settings.confusionPred,
     show_ground_truth: settings.showGroundTruth,
     show_predictions: settings.showPredictions,
     color_by_error: settings.colorByError,

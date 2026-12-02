@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.loaders.base import DatasetLoadResult, DatasetLoader, ValidationResult
+from app.loaders.base import DatasetLoader, DatasetLoadResult, ValidationResult
 from app.models.schemas import AnnotationRecord, ImageRecord
 from app.storage.fsspec_adapter import StorageAdapter
 
@@ -52,6 +52,7 @@ class CocoDatasetLoader(DatasetLoader):
             )
 
         categories = {cat["id"]: cat.get("name", f"class_{cat['id']}") for cat in payload["categories"]}
+        attribute_keys = _attribute_keys(payload["images"])
         images: list[ImageRecord] = []
         annotations: list[AnnotationRecord] = []
         image_step = max(1, image_count // 20) if image_count else 1
@@ -69,7 +70,9 @@ class CocoDatasetLoader(DatasetLoader):
                     directory_name=StorageAdapter.last_directory_name(file_path),
                     width=width,
                     height=height,
-                    aspect_ratio=aspect_ratio
+                    aspect_ratio=aspect_ratio,
+                    tags=_tag_list(image),
+                    attributes=_attributes(image, attribute_keys)
                 )
             )
             if progress_callback and (index == image_count or index == 1 or index % image_step == 0):
@@ -91,7 +94,9 @@ class CocoDatasetLoader(DatasetLoader):
                     class_name=categories.get(class_id, f"class_{class_id}"),
                     bbox_xywh=(x, y, w, h),
                     area=area,
-                    aspect_ratio=aspect_ratio
+                    aspect_ratio=aspect_ratio,
+                    tags=_tag_list(ann),
+                    polygon=_polygon(ann)
                 )
             )
             if progress_callback and (index == annotation_count or index == 1 or index % annotation_step == 0):
@@ -109,3 +114,72 @@ class CocoDatasetLoader(DatasetLoader):
             images=images,
             annotations=annotations
         )
+
+
+_SKIP_IMAGE_KEYS = {
+    "id",
+    "file_name",
+    "width",
+    "height",
+    "coco_url",
+    "flickr_url",
+    "license",
+    "dataset_id",
+    "tags",
+    "datalens_tags"
+}
+_MAX_ATTRIBUTE_KEYS = 16
+
+
+def _attribute_keys(images: list[dict[str, Any]]) -> list[str]:
+    keys: list[str] = []
+    for image in images:
+        for key, value in image.items():
+            if key in _SKIP_IMAGE_KEYS or not _is_scalar(value) or key in keys:
+                continue
+            keys.append(str(key))
+            if len(keys) == _MAX_ATTRIBUTE_KEYS:
+                return keys
+    return keys
+
+
+def _attributes(image: dict[str, Any], keys: list[str]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for key in keys:
+        value = image.get(key)
+        if isinstance(value, bool):
+            values[key] = "true" if value else "false"
+        elif isinstance(value, (int, float)) or (isinstance(value, str) and value):
+            values[key] = value
+    return values
+
+
+def _is_scalar(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    return isinstance(value, (str, int, float))
+
+
+def _tag_list(record: dict[str, Any]) -> list[str]:
+    raw = record.get("tags", record.get("datalens_tags", []))
+    if not isinstance(raw, list):
+        return []
+    tags = []
+    for tag in raw:
+        if isinstance(tag, (str, int)) and str(tag).strip():
+            tags.append(str(tag).strip())
+    return tags
+
+
+def _polygon(annotation: dict[str, Any]) -> list[list[float]] | None:
+    segmentation = annotation.get("segmentation")
+    if not isinstance(segmentation, list):
+        return None
+    rings: list[list[float]] = []
+    for ring in segmentation:
+        if not isinstance(ring, list) or not ring:
+            continue
+        if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in ring):
+            continue
+        rings.append([float(value) for value in ring])
+    return rings or None

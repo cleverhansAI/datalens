@@ -326,13 +326,13 @@ class EmbeddingService:
         self._remove_artifacts(run)
         repo.delete_run_record(run_id)
 
-    def get_projection(self, run_id: str) -> dict[str, object]:
+    def get_projection(self, run_id: str, method: str = "pca") -> dict[str, object]:
         run = self._get_embedding_run(run_id)
         entity_ids, vectors = _load_embedding_matrix(self._parquet_path_for_run(run))
         if len(entity_ids) == 0:
-            return {"run_id": run_id, "cluster_count": 0, "points": []}
+            return {"run_id": run_id, "cluster_count": 0, "method": method, "points": []}
 
-        projection = self._project_vectors(vectors)
+        projection, used_method = self._project_vectors(vectors, method)
         cluster_ids = self._cluster_points(projection)
         path_by_id = self._image_paths(run.dataset_id)
         crops = self._crop_metadata(run)
@@ -361,8 +361,61 @@ class EmbeddingService:
         return {
             "run_id": run_id,
             "cluster_count": len(set(cluster_ids.tolist())),
+            "method": used_method,
             "points": points
         }
+
+    def neighbors(self, run_id: str, entity_id: int, limit: int = 50) -> list[dict]:
+        run = self._get_embedding_run(run_id)
+        entity_ids, vectors = _load_embedding_matrix(self._parquet_path_for_run(run))
+        if len(entity_ids) == 0:
+            return []
+        vectors = _l2_normalize(vectors)
+        row_by_id = {int(entity_ids[index]): index for index in range(len(entity_ids))}
+        row = row_by_id.get(int(entity_id))
+        if row is None:
+            return []
+        k = min(max(int(limit), 1), len(vectors))
+        neighbor_rows, neighbor_scores = self._nearest_rows(vectors, row, k, self._index_path_for_run(run))
+        crops = self._crop_metadata(run)
+        results = []
+        for index, score in zip(neighbor_rows, neighbor_scores, strict=False):
+            index = int(index)
+            if index < 0 or index >= len(entity_ids):
+                continue
+            found_id = int(entity_ids[index])
+            crop = crops.get(found_id)
+            image_id = int(crop["image_id"]) if crop is not None else found_id
+            item = {
+                "entity_id": found_id,
+                "image_id": image_id,
+                "score": float(score)
+            }
+            if crop is not None and crop.get("bbox") is not None:
+                item["bbox"] = crop["bbox"]
+            results.append(item)
+        return results
+
+    def _nearest_rows(
+        self,
+        vectors: np.ndarray,
+        row: int,
+        k: int,
+        index_path: str | None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if index_path:
+            try:
+                import faiss  # type: ignore
+
+                index = faiss.read_index(index_path)
+                query = np.ascontiguousarray(vectors[row:row + 1], dtype=np.float32)
+                scores, neighbors = index.search(query, k)
+                return neighbors[0], scores[0]
+            except Exception:
+                pass
+        scores = vectors @ vectors[row]
+        order = np.argsort(-scores)[:k]
+        return order, scores[order]
 
     def find_similar_pairs(self, run_id: str, threshold: float = 0.98, limit: int = 100) -> list[dict]:
         run = self._get_embedding_run(run_id)
@@ -489,7 +542,18 @@ class EmbeddingService:
             out.append({"pair": pair, "score": item["score"]})
         return out
 
-    def _project_vectors(self, vectors: np.ndarray) -> np.ndarray:
+    def _project_vectors(self, vectors: np.ndarray, method: str = "pca") -> tuple[np.ndarray, str]:
+        if method == "umap" and len(vectors) > 2:
+            try:
+                import umap  # type: ignore
+
+                projected = umap.UMAP(n_components=2, random_state=7).fit_transform(vectors)
+                return np.asarray(projected, dtype=np.float32), "umap"
+            except Exception:
+                pass
+        return self._project_pca(vectors), "pca"
+
+    def _project_pca(self, vectors: np.ndarray) -> np.ndarray:
         if len(vectors) == 0:
             return np.zeros((0, 2), dtype=np.float32)
         if len(vectors) == 1:

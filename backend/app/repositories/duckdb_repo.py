@@ -164,6 +164,41 @@ class DuckDBRepository:
                 );
                 """
             )
+            self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS blur DOUBLE")
+            self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS brightness DOUBLE")
+            self._conn.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS polygon_json VARCHAR")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS image_tags (
+                    dataset_id VARCHAR NOT NULL,
+                    image_id BIGINT NOT NULL,
+                    tag VARCHAR NOT NULL,
+                    PRIMARY KEY (dataset_id, image_id, tag)
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS annotation_tags (
+                    dataset_id VARCHAR NOT NULL,
+                    annotation_id BIGINT NOT NULL,
+                    tag VARCHAR NOT NULL,
+                    PRIMARY KEY (dataset_id, annotation_id, tag)
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS image_attributes (
+                    dataset_id VARCHAR NOT NULL,
+                    image_id BIGINT NOT NULL,
+                    key VARCHAR NOT NULL,
+                    value_text VARCHAR,
+                    value_num DOUBLE,
+                    PRIMARY KEY (dataset_id, image_id, key)
+                );
+                """
+            )
 
     def create_dataset(
         self,
@@ -197,8 +232,11 @@ class DuckDBRepository:
             if images:
                 self._insert_records_in_batches(
                     """
-                    INSERT INTO images (dataset_id, id, file_path, directory_name, width, height, aspect_ratio, avg_hue, phash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO images (
+                        dataset_id, id, file_path, directory_name, width, height, aspect_ratio,
+                        avg_hue, phash, blur, brightness
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     records=images,
                     row_builder=lambda img: [
@@ -210,7 +248,9 @@ class DuckDBRepository:
                         img.height,
                         img.aspect_ratio,
                         img.avg_hue,
-                        img.phash
+                        img.phash,
+                        img.blur,
+                        img.brightness
                     ],
                     progress_callback=progress_callback,
                     progress_start=0.84,
@@ -220,9 +260,11 @@ class DuckDBRepository:
             if annotations:
                 self._insert_records_in_batches(
                     """
-                    INSERT INTO annotations
-                    (dataset_id, id, image_id, class_id, class_name, bbox_x, bbox_y, bbox_w, bbox_h, area, aspect_ratio)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO annotations (
+                        dataset_id, id, image_id, class_id, class_name,
+                        bbox_x, bbox_y, bbox_w, bbox_h, area, aspect_ratio, polygon_json
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     records=annotations,
                     row_builder=lambda ann: [
@@ -236,13 +278,15 @@ class DuckDBRepository:
                         ann.bbox_xywh[2],
                         ann.bbox_xywh[3],
                         ann.area,
-                        ann.aspect_ratio
+                        ann.aspect_ratio,
+                        json.dumps(ann.polygon) if ann.polygon else None
                     ],
                     progress_callback=progress_callback,
                     progress_start=0.9,
                     progress_end=1.0,
                     progress_message="Writing annotations to the database"
                 )
+            self._store_record_extras(dataset_id, images, annotations)
         if progress_callback:
             progress_callback(1.0, "Dataset ingestion complete")
         return dataset
@@ -270,6 +314,118 @@ class DuckDBRepository:
                 completed = start + len(batch)
                 progress = progress_start + ((progress_end - progress_start) * completed / total)
                 progress_callback(progress, f"{progress_message} {completed} of {total}")
+
+    def _store_record_extras(
+        self,
+        dataset_id: str,
+        images: list[ImageRecord],
+        annotations: list[AnnotationRecord]
+    ) -> None:
+        image_tags = [
+            (dataset_id, image.id, tag)
+            for image in images
+            for tag in image.tags
+            if tag
+        ]
+        annotation_tags = [
+            (dataset_id, annotation.id, tag)
+            for annotation in annotations
+            for tag in annotation.tags
+            if tag
+        ]
+        attributes = []
+        for image in images:
+            for key, value in image.attributes.items():
+                if isinstance(value, bool):
+                    attributes.append((dataset_id, image.id, key, "true" if value else "false", None))
+                elif isinstance(value, (int, float)):
+                    attributes.append((dataset_id, image.id, key, None, float(value)))
+                elif value is not None and str(value) != "":
+                    attributes.append((dataset_id, image.id, key, str(value), None))
+        if image_tags:
+            self._conn.executemany(
+                "INSERT INTO image_tags (dataset_id, image_id, tag) VALUES (?, ?, ?)",
+                image_tags
+            )
+        if annotation_tags:
+            self._conn.executemany(
+                "INSERT INTO annotation_tags (dataset_id, annotation_id, tag) VALUES (?, ?, ?)",
+                annotation_tags
+            )
+        if attributes:
+            self._conn.executemany(
+                """
+                INSERT INTO image_attributes (dataset_id, image_id, key, value_text, value_num)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                attributes
+            )
+
+    def set_tag(
+        self,
+        dataset_id: str,
+        *,
+        image_id: int,
+        annotation_id: int | None,
+        tag: str,
+        action: str
+    ) -> None:
+        cleaned = tag.strip()
+        if not cleaned:
+            raise ValueError("Tag is empty")
+        with self._lock:
+            self._require_dataset(dataset_id)
+            if annotation_id is None:
+                if action == "remove":
+                    self._conn.execute(
+                        "DELETE FROM image_tags WHERE dataset_id = ? AND image_id = ? AND tag = ?",
+                        [dataset_id, image_id, cleaned]
+                    )
+                else:
+                    self._conn.execute(
+                        """
+                        INSERT INTO image_tags (dataset_id, image_id, tag)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT DO NOTHING
+                        """,
+                        [dataset_id, image_id, cleaned]
+                    )
+            elif action == "remove":
+                self._conn.execute(
+                    "DELETE FROM annotation_tags WHERE dataset_id = ? AND annotation_id = ? AND tag = ?",
+                    [dataset_id, annotation_id, cleaned]
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO annotation_tags (dataset_id, annotation_id, tag)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    [dataset_id, annotation_id, cleaned]
+                )
+
+    def update_image_appearance(
+        self,
+        dataset_id: str,
+        rows: list[tuple[int, float | None, float | None, str | None, float | None]]
+    ) -> None:
+        with self._lock:
+            self._require_dataset(dataset_id)
+            self._conn.executemany(
+                """
+                UPDATE images
+                SET avg_hue = COALESCE(?, avg_hue),
+                    phash = COALESCE(?, phash),
+                    blur = COALESCE(?, blur),
+                    brightness = COALESCE(?, brightness)
+                WHERE dataset_id = ? AND id = ?
+                """,
+                [
+                    (avg_hue, phash, blur, brightness, dataset_id, image_id)
+                    for image_id, avg_hue, phash, blur, brightness in rows
+                ]
+            )
 
     def list_datasets(self) -> list[Dataset]:
         with self._lock:
@@ -799,7 +955,7 @@ class DuckDBRepository:
 
             image_rows = self._conn.execute(
                 """
-                SELECT id, file_path, directory_name, width, height, aspect_ratio, avg_hue, phash
+                SELECT id, file_path, directory_name, width, height, aspect_ratio, avg_hue, phash, blur, brightness
                 FROM images
                 WHERE dataset_id = ?
                 ORDER BY id
@@ -808,10 +964,27 @@ class DuckDBRepository:
             ).fetchall()
             ann_rows = self._conn.execute(
                 """
-                SELECT id, image_id, class_id, class_name, bbox_x, bbox_y, bbox_w, bbox_h, area, aspect_ratio
+                SELECT id, image_id, class_id, class_name, bbox_x, bbox_y, bbox_w, bbox_h, area, aspect_ratio, polygon_json
                 FROM annotations
                 WHERE dataset_id = ?
                 ORDER BY id
+                """,
+                [dataset_id]
+            ).fetchall()
+            image_tag_rows = self._conn.execute(
+                "SELECT image_id, tag FROM image_tags WHERE dataset_id = ? ORDER BY tag",
+                [dataset_id]
+            ).fetchall()
+            annotation_tag_rows = self._conn.execute(
+                "SELECT annotation_id, tag FROM annotation_tags WHERE dataset_id = ? ORDER BY tag",
+                [dataset_id]
+            ).fetchall()
+            attribute_rows = self._conn.execute(
+                """
+                SELECT image_id, key, value_text, value_num
+                FROM image_attributes
+                WHERE dataset_id = ?
+                ORDER BY key
                 """,
                 [dataset_id]
             ).fetchall()
@@ -824,6 +997,16 @@ class DuckDBRepository:
             image_count=dataset_row[4],
             annotation_count=dataset_row[5]
         )
+        tags_by_image: dict[int, list[str]] = {}
+        for image_id, tag in image_tag_rows:
+            tags_by_image.setdefault(int(image_id), []).append(str(tag))
+        tags_by_annotation: dict[int, list[str]] = {}
+        for annotation_id, tag in annotation_tag_rows:
+            tags_by_annotation.setdefault(int(annotation_id), []).append(str(tag))
+        attributes_by_image: dict[int, dict[str, object]] = {}
+        for image_id, key, value_text, value_num in attribute_rows:
+            value = float(value_num) if value_num is not None else value_text
+            attributes_by_image.setdefault(int(image_id), {})[str(key)] = value
         images = [
             ImageRecord(
                 id=row[0],
@@ -833,7 +1016,11 @@ class DuckDBRepository:
                 height=row[4],
                 aspect_ratio=row[5],
                 avg_hue=row[6],
-                phash=row[7]
+                phash=row[7],
+                blur=row[8],
+                brightness=row[9],
+                tags=tags_by_image.get(int(row[0]), []),
+                attributes=attributes_by_image.get(int(row[0]), {})
             )
             for row in image_rows
         ]
@@ -845,7 +1032,9 @@ class DuckDBRepository:
                 class_name=row[3],
                 bbox_xywh=(row[4], row[5], row[6], row[7]),
                 area=row[8],
-                aspect_ratio=row[9]
+                aspect_ratio=row[9],
+                tags=tags_by_annotation.get(int(row[0]), []),
+                polygon=json.loads(row[10]) if row[10] else None
             )
             for row in ann_rows
         ]
@@ -893,7 +1082,10 @@ class DuckDBRepository:
 
 _IMAGE_FILTER_COLUMNS = {
     "directory": "images.directory_name",
-    "id": "images.id"
+    "id": "images.id",
+    "blur": "images.blur",
+    "brightness": "images.brightness",
+    "avg_hue": "images.avg_hue"
 }
 _ANNOTATION_FILTER_COLUMNS = {
     "class": "annotations.class_name",
@@ -917,6 +1109,14 @@ def _image_target_where(spec: ViewSpec) -> tuple[str, list[object]]:
     for clause in spec.filters:
         column = _IMAGE_FILTER_COLUMNS.get(clause.field)
         if column is None:
+            if clause.field == "tag":
+                sql = _tag_exists(clause, params)
+                if sql is not None:
+                    clauses.append(sql)
+            elif clause.field.startswith("attr."):
+                sql = _attribute_exists(clause, params)
+                if sql is not None:
+                    clauses.append(sql)
             continue
         sql = _filter_sql(column, clause, params)
         if sql is not None:
@@ -975,6 +1175,70 @@ def _filter_sql(column: str, clause: FilterClause, params: list[object]) -> str 
     if clause.operator == "contains":
         params.append(_like_contains(str(clause.value)))
         return f"lower(CAST({column} AS VARCHAR)) LIKE ? ESCAPE '\\'"
+    return None
+
+
+def _tag_exists(clause: FilterClause, params: list[object]) -> str | None:
+    values = list(clause.value) if isinstance(clause.value, (list, tuple)) else [clause.value]
+    if clause.operator == "eq":
+        values = [clause.value]
+    elif clause.operator != "in":
+        return None
+    if not values:
+        return "1 = 0"
+    text_values = [str(value) for value in values]
+    params.extend(text_values)
+    params.extend(text_values)
+    placeholders = ", ".join("?" for _ in text_values)
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM image_tags WHERE image_tags.dataset_id = images.dataset_id "
+        "AND image_tags.image_id = images.id "
+        f"AND image_tags.tag IN ({placeholders})) "
+        "OR EXISTS (SELECT 1 FROM annotation_tags "
+        "JOIN annotations ON annotations.dataset_id = annotation_tags.dataset_id "
+        "AND annotations.id = annotation_tags.annotation_id "
+        "WHERE annotations.dataset_id = images.dataset_id AND annotations.image_id = images.id "
+        f"AND annotation_tags.tag IN ({placeholders}))"
+        ")"
+    )
+
+
+def _attribute_exists(clause: FilterClause, params: list[object]) -> str | None:
+    key = clause.field.removeprefix("attr.")
+    params.append(key)
+    if clause.operator in {"eq", "contains"}:
+        params.append(str(clause.value).lower() if clause.operator == "contains" else str(clause.value))
+        compare = "lower(image_attributes.value_text) LIKE ?" if clause.operator == "contains" else "image_attributes.value_text = ?"
+        if clause.operator == "contains":
+            params[-1] = _like_contains(str(clause.value))
+        return (
+            "EXISTS (SELECT 1 FROM image_attributes "
+            "WHERE image_attributes.dataset_id = images.dataset_id "
+            "AND image_attributes.image_id = images.id "
+            f"AND image_attributes.key = ? AND {compare})"
+        )
+    if clause.operator in {"gte", "lte"}:
+        params.append(clause.value)
+        operator = ">=" if clause.operator == "gte" else "<="
+        return (
+            "EXISTS (SELECT 1 FROM image_attributes "
+            "WHERE image_attributes.dataset_id = images.dataset_id "
+            "AND image_attributes.image_id = images.id "
+            f"AND image_attributes.key = ? AND image_attributes.value_num {operator} ?)"
+        )
+    if clause.operator == "in":
+        values = list(clause.value) if isinstance(clause.value, (list, tuple)) else [clause.value]
+        if not values:
+            return "1 = 0"
+        params.extend(str(value) for value in values)
+        placeholders = ", ".join("?" for _ in values)
+        return (
+            "EXISTS (SELECT 1 FROM image_attributes "
+            "WHERE image_attributes.dataset_id = images.dataset_id "
+            "AND image_attributes.image_id = images.id "
+            f"AND image_attributes.key = ? AND image_attributes.value_text IN ({placeholders}))"
+        )
     return None
 
 

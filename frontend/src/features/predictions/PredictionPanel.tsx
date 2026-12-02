@@ -17,7 +17,11 @@ export type PredictionSettings = {
   maxWidth: number | null;
   minHeight: number | null;
   maxHeight: number | null;
-  metric: "miss_rate" | "mean_iou" | "fp_count" | "f1";
+  metric: "miss_rate" | "mean_iou" | "fp_count" | "f1" | "mistakenness";
+  confusionGt: string | null;
+  confusionPred: string | null;
+  minSide: number | null;
+  maxSide: number | null;
   rankEnabled: boolean;
   percentile: number;
   worst: boolean;
@@ -56,6 +60,10 @@ export function defaultPredictionSettings(): PredictionSettings {
     minHeight: null,
     maxHeight: null,
     metric: "miss_rate",
+    confusionGt: null,
+    confusionPred: null,
+    minSide: null,
+    maxSide: null,
     rankEnabled: false,
     percentile: 10,
     worst: true,
@@ -333,6 +341,7 @@ export function PredictionPanel({
                 <option value="mean_iou">Mean IoU</option>
                 <option value="fp_count">False positives</option>
                 <option value="f1">F1</option>
+                <option value="mistakenness">Likely wrong labels</option>
               </select>
             </label>
             <label className="text-xs text-slate-400">

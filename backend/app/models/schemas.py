@@ -36,6 +36,10 @@ class ImageRecord(BaseModel):
     aspect_ratio: float
     avg_hue: float | None = None
     phash: str | None = None
+    blur: float | None = None
+    brightness: float | None = None
+    tags: list[str] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class AnnotationRecord(BaseModel):
@@ -46,12 +50,20 @@ class AnnotationRecord(BaseModel):
     bbox_xywh: tuple[float, float, float, float]
     area: float
     aspect_ratio: float
+    tags: list[str] = Field(default_factory=list)
+    polygon: list[list[float]] | None = None
 
 
 class FilterClause(BaseModel):
     field: str
     operator: Literal["eq", "neq", "in", "gte", "lte", "contains"]
     value: Any
+
+
+class SimilarityAnchor(BaseModel):
+    run_id: str
+    entity_id: int
+    limit: int = 50
 
 
 class ViewSpec(BaseModel):
@@ -61,6 +73,8 @@ class ViewSpec(BaseModel):
     sort_desc: bool = False
     page: int = 1
     page_size: int = 50
+    unit: Literal["image", "object"] = "image"
+    similarity: SimilarityAnchor | None = None
 
 
 class PredictionFilter(BaseModel):
@@ -75,12 +89,15 @@ class PredictionFilter(BaseModel):
     max_width: float | None = None
     min_height: float | None = None
     max_height: float | None = None
-    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1"] = "miss_rate"
+    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1", "mistakenness"] = "miss_rate"
     percentile: float | None = None
     worst: bool = True
     false_alarms: bool = False
     compare_run_id: str | None = None
     score_bin: int | None = None
+    confusion_gt: str | None = None
+    confusion_pred: str | None = None
+    min_side: float | None = None
 
 
 class ViewQueryRequest(BaseModel):
@@ -128,10 +145,12 @@ class GtMatchRecord(BaseModel):
     outcome: str
     iou: float
     matched_prediction_id: int | None = None
+    mistake_score: float = 0.0
 
 
 class ViewResult(BaseModel):
     total: int
+    unit: Literal["image", "object"] = "image"
     total_annotations: int = 0
     class_distribution: dict[str, int] = Field(default_factory=dict)
     size_buckets_per_class: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -313,6 +332,7 @@ class PredictionSummaryRequest(BaseModel):
     max_width: float | None = None
     min_height: float | None = None
     max_height: float | None = None
+    view: ViewSpec | None = None
 
 
 class PredictionSummary(BaseModel):
@@ -347,12 +367,15 @@ class PredictionSessionState(BaseModel):
     max_width: float | None = None
     min_height: float | None = None
     max_height: float | None = None
-    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1"] = "miss_rate"
+    metric: Literal["miss_rate", "mean_iou", "fp_count", "f1", "mistakenness"] = "miss_rate"
     percentile: float | None = None
     worst: bool = True
     false_alarms: bool = False
     compare_run_id: str | None = None
     score_bin: int | None = None
+    confusion_gt: str | None = None
+    confusion_pred: str | None = None
+    min_side: float | None = None
     show_ground_truth: bool = True
     show_predictions: bool = True
     color_by_error: bool = False
@@ -361,7 +384,15 @@ class PredictionSessionState(BaseModel):
     max_crops: int = 2000
 
 
+class TagUpdateRequest(BaseModel):
+    image_id: int
+    annotation_id: int | None = None
+    tag: str
+    action: Literal["add", "remove"] = "add"
+
+
 class SessionState(BaseModel):
     dataset_id: str | None = None
     view: ViewSpec | None = None
     predictions: PredictionSessionState | None = None
+    updated_at: datetime | None = None

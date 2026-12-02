@@ -12,6 +12,12 @@ export type ViewFilter = {
   value: string | number | Array<string | number>;
 };
 
+export type SimilarityAnchor = {
+  run_id: string;
+  entity_id: number;
+  limit?: number;
+};
+
 export type ViewSpec = {
   filters: ViewFilter[];
   group_by?: string | null;
@@ -19,6 +25,8 @@ export type ViewSpec = {
   sort_desc?: boolean;
   page: number;
   page_size: number;
+  unit?: "image" | "object";
+  similarity?: SimilarityAnchor | null;
 };
 
 export type ViewQueryRequest = {
@@ -47,6 +55,7 @@ export type GtMatch = {
   outcome: string;
   iou: number;
   matched_prediction_id?: number | null;
+  mistake_score?: number;
 };
 
 export type ObjectCountBin = {
@@ -61,8 +70,17 @@ export type ObjectCountFilter = {
   max: number;
 };
 
+export type AttributeSummary = {
+  key: string;
+  kind: "text" | "number";
+  values?: string[];
+  min?: number;
+  max?: number;
+};
+
 export type ViewResult = {
   total: number;
+  unit?: "image" | "object";
   total_annotations: number;
   class_distribution: Record<string, number>;
   size_buckets_per_class?: Record<string, { small: number; medium: number; large: number }>;
@@ -81,6 +99,10 @@ export type ViewResult = {
     width: number;
     height: number;
     aspect_ratio: number;
+    tags?: string[];
+    attributes?: Record<string, string | number>;
+    blur?: number | null;
+    brightness?: number | null;
   }[];
   annotations: {
     id: number;
@@ -90,6 +112,8 @@ export type ViewResult = {
     bbox_xywh: [number, number, number, number];
     area: number;
     aspect_ratio: number;
+    tags?: string[];
+    polygon?: number[][] | null;
   }[];
   predictions?: PredictionBox[];
   gt_matches?: GtMatch[];
@@ -119,12 +143,15 @@ export type PredictionFilter = {
   max_width: number | null;
   min_height: number | null;
   max_height: number | null;
-  metric: "miss_rate" | "mean_iou" | "fp_count" | "f1";
+  metric: "miss_rate" | "mean_iou" | "fp_count" | "f1" | "mistakenness";
   percentile: number | null;
   worst: boolean;
   false_alarms: boolean;
   compare_run_id: string | null;
   score_bin: number | null;
+  confusion_gt?: string | null;
+  confusion_pred?: string | null;
+  min_side?: number | null;
 };
 
 export type ClassMetric = {
@@ -208,6 +235,9 @@ export type PredictionSession = {
   false_alarms: boolean;
   compare_run_id: string | null;
   score_bin: number | null;
+  confusion_gt?: string | null;
+  confusion_pred?: string | null;
+  min_side?: number | null;
   show_ground_truth: boolean;
   show_predictions: boolean;
   color_by_error: boolean;
@@ -232,6 +262,12 @@ export type ImageStats = {
   avg_height: number;
   avg_aspect_ratio: number;
   directory_distribution: Record<string, number>;
+  tags?: string[];
+  attributes?: AttributeSummary[];
+  blur_min?: number | null;
+  blur_max?: number | null;
+  brightness_min?: number | null;
+  brightness_max?: number | null;
 };
 
 export type EmbeddingPoint = {
@@ -250,6 +286,7 @@ export type EmbeddingPoint = {
 export type EmbeddingProjection = {
   run_id: string;
   cluster_count: number;
+  method?: string;
   points: EmbeddingPoint[];
 };
 
@@ -294,6 +331,7 @@ export type SessionState = {
   dataset_id: string | null;
   view: ViewSpec | null;
   predictions?: PredictionSession | null;
+  updated_at?: string | null;
 };
 
 export type BrowseEntry = {
@@ -366,8 +404,8 @@ export const api = {
         storage: { protocol: "file", image_root: imageRoot || null, options: {} }
       })
     }),
-  queryView: (datasetId: string, payload: ViewQueryRequest | ViewSpec) =>
-    request<ViewResult>(`/views/${datasetId}/query`, { method: "POST", body: JSON.stringify(payload) }),
+  queryView: (datasetId: string, payload: ViewQueryRequest | ViewSpec, signal?: AbortSignal) =>
+    request<ViewResult>(`/views/${datasetId}/query`, { method: "POST", body: JSON.stringify(payload), signal }),
   listSavedViews: (datasetId: string) => request<SavedView[]>(`/views/${datasetId}/saved`),
   createSavedView: (datasetId: string, payload: SavedViewCreateRequest) =>
     request<SavedView>(`/views/${datasetId}/saved`, { method: "POST", body: JSON.stringify(payload) }),
@@ -403,11 +441,14 @@ export const api = {
       max_width?: number | null;
       min_height?: number | null;
       max_height?: number | null;
-    }
+      view?: ViewSpec | null;
+    },
+    signal?: AbortSignal
   ) =>
     request<PredictionSummary>(`/datasets/${datasetId}/predictions/summary`, {
       method: "POST",
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal
     }),
   runEmbeddings: (payload: unknown) =>
     request<RunRecord>("/embeddings/run", {
@@ -427,8 +468,18 @@ export const api = {
     }),
   deleteEmbeddingRun: (runId: string) => request<{ ok: boolean }>(`/embeddings/${runId}`, { method: "DELETE" }),
   taskStatus: (taskId: string) => request<TaskStatus>(`/tasks/${taskId}`),
-  projection: (runId: string) => request<EmbeddingProjection>(`/embeddings/projection/${runId}`),
-  duplicatesVisual: (datasetId: string) => request<unknown[]>(`/duplicates/${datasetId}/visual`),
+  projection: (runId: string, method: "pca" | "umap" = "pca") =>
+    request<EmbeddingProjection>(`/embeddings/projection/${runId}?method=${method}`),
+  updateTag: (datasetId: string, imageId: number, tag: string, action: "add" | "remove", annotationId?: number | null) =>
+    request<{ ok: boolean }>(`/datasets/${datasetId}/tags`, {
+      method: "POST",
+      body: JSON.stringify({ image_id: imageId, annotation_id: annotationId ?? null, tag, action })
+    }),
+  scoreQuality: (datasetId: string) => request<TaskStatus>(`/datasets/${datasetId}/quality`, { method: "POST" }),
+  duplicatesVisual: (datasetId: string) =>
+    request<{ kind: string; key: string; image_ids: number[] }[]>(`/duplicates/${datasetId}/visual`),
+  splitLeaks: (datasetId: string) =>
+    request<{ image_ids: number[]; splits: string[]; score: number }[]>(`/duplicates/${datasetId}/splits`),
   exportCoco: (datasetId: string, payload: ViewQueryRequest | ViewSpec) =>
     request<{ path: string }>(`/exports/${datasetId}/coco`, {
       method: "POST",
@@ -438,5 +489,11 @@ export const api = {
     const query = path ? `?path=${encodeURIComponent(path)}` : "";
     return request<BrowseResult>(`/files/browse${query}`);
   },
-  imageUrl: (filePath: string) => `${API}/media/image?path=${encodeURIComponent(filePath)}`
+  imageUrl: (filePath: string, crop?: [number, number, number, number]) => {
+    const params = new URLSearchParams({ path: filePath });
+    if (crop) {
+      params.set("crop", crop.join(","));
+    }
+    return `${API}/media/image?${params.toString()}`;
+  }
 };

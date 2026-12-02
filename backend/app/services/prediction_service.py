@@ -26,15 +26,17 @@ from app.repositories import repo
 from app.services.detection_eval import (
     Box,
     ImageEval,
+    SizeWindow,
     class_average_precision,
     collect_failure_targets,
     display_gt_outcome,
+    gt_mistake_score,
+    images_for_confusion,
     images_in_score_bin,
     match_predictions,
     mean_ap,
     operating_metrics,
     select_image_ids,
-    SizeWindow,
     size_window_from,
     slice_stats,
 )
@@ -100,6 +102,7 @@ class PredictionService:
         by_id = {run.id: run for run in runs}
         selected = request.run_ids or [run.id for run in runs]
         ignored = set(request.ignored_classes)
+        image_ids = self._view_image_ids(dataset_id, request)
         records: list[RunMetricRecord] = []
         notes: list[str] = []
         for run_id in selected:
@@ -108,6 +111,13 @@ class PredictionService:
                 raise KeyError(f"Prediction run not found: {run_id}")
             matches = self._matches_for(dataset_id, run_id, request.iou_threshold, ignored)
             ap_by_class = self._ap_for(dataset_id, run_id, ignored)
+            if image_ids is not None:
+                matches = {image_id: image for image_id, image in matches.items() if image_id in image_ids}
+                ap_by_class = class_average_precision(
+                    [box for box in self._ground_truth_boxes(dataset_id) if box.image_id in image_ids],
+                    [box for box in self._prediction_boxes(dataset_id, run_id) if box.image_id in image_ids],
+                    ignored_classes=ignored
+                )
             size = _size_window(request)
             selected_classes = _selected_classes(request)
             scoped_ap = ap_by_class
@@ -205,6 +215,8 @@ class PredictionService:
             notes.append(f"Metrics combine the selected classes ({names}) at the current score, IoU, and box size.")
         if _size_window(request) is not None:
             notes.append("Precision, recall, and F1 count boxes inside the selected width and height. AP still uses every box size.")
+        if image_ids is not None:
+            notes.append("Metrics use the images in the current view.")
         return PredictionSummary(
             runs=records,
             score_threshold=request.score_threshold,
@@ -238,6 +250,7 @@ class PredictionService:
                 ignored,
                 classes
             )
+        matches = None
         bin_ids = None
         if prediction_filter.score_bin is not None:
             matches = self._matches_for(
@@ -247,6 +260,23 @@ class PredictionService:
                 ignored
             )
             bin_ids = images_in_score_bin(matches, bin_index=prediction_filter.score_bin, classes=classes)
+        confusion_ids = None
+        if prediction_filter.confusion_gt and prediction_filter.confusion_pred:
+            if matches is None:
+                matches = self._matches_for(
+                    dataset_id,
+                    prediction_filter.active_run_id,
+                    prediction_filter.iou_threshold,
+                    ignored
+                )
+            confusion_ids = images_for_confusion(
+                matches,
+                gt_class=prediction_filter.confusion_gt,
+                pred_class=prediction_filter.confusion_pred,
+                score_threshold=prediction_filter.score_threshold,
+                classes=classes or None,
+                size=_size_window(prediction_filter)
+            )
         return select_image_ids(
             candidate_ids,
             active,
@@ -257,7 +287,8 @@ class PredictionService:
             false_alarms=prediction_filter.false_alarms,
             compare=prediction_filter.compare_run_id is not None,
             class_or_size=_has_size_constraint(prediction_filter),
-            bin_ids=bin_ids
+            bin_ids=bin_ids,
+            confusion_ids=confusion_ids
         )
 
     def overlays_for_images(
@@ -319,7 +350,13 @@ class PredictionService:
                             image_id=image_id,
                             outcome=outcome,
                             iou=iou,
-                            matched_prediction_id=matched_id
+                            matched_prediction_id=matched_id,
+                            mistake_score=gt_mistake_score(
+                                gt,
+                                image.preds,
+                                iou_threshold=prediction_filter.iou_threshold,
+                                score_threshold=prediction_filter.score_threshold
+                            )
                         )
                     )
         boxes = [box for box in boxes if box.image_id in wanted]
@@ -352,8 +389,17 @@ class PredictionService:
             max_side=prediction_filter.max_side,
             outcomes=outcomes,
             max_crops=max_crops,
-            size=_size_window(prediction_filter)
+            size=_size_window(prediction_filter),
+            min_side=prediction_filter.min_side
         )
+
+    def _view_image_ids(self, dataset_id: str, request: PredictionSummaryRequest) -> set[int] | None:
+        if request.view is None:
+            return None
+        from app.services.view_service import view_service
+
+        resolved = view_service.resolve(dataset_id, request.view)
+        return {image.id for image in resolved.images}
 
     def _slice_map(self, dataset_id, run_id, prediction_filter, ignored, classes):
         matches = self._matches_for(dataset_id, run_id, prediction_filter.iou_threshold, ignored)
@@ -365,7 +411,8 @@ class PredictionService:
                 iou_threshold=prediction_filter.iou_threshold,
                 classes=classes,
                 max_side=prediction_filter.max_side,
-                size=_size_window(prediction_filter)
+                size=_size_window(prediction_filter),
+                min_side=prediction_filter.min_side
             )
             for image_id, image in matches.items()
         }
@@ -682,7 +729,11 @@ def _size_window(source) -> SizeWindow | None:
 
 
 def _has_size_constraint(prediction_filter: PredictionFilter) -> bool:
-    return prediction_filter.max_side is not None or _size_window(prediction_filter) is not None
+    return (
+        prediction_filter.max_side is not None
+        or prediction_filter.min_side is not None
+        or _size_window(prediction_filter) is not None
+    )
 
 
 def _format_bytes(size: int) -> str:

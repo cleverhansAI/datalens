@@ -119,6 +119,7 @@ export default function HomePage() {
   const [directoryFilterCollapsed, setDirectoryFilterCollapsed] = useState<boolean>(true);
   const [classFilterCollapsed, setClassFilterCollapsed] = useState<boolean>(true);
   const [bboxFiltersCollapsed, setBboxFiltersCollapsed] = useState<boolean>(true);
+  const [tagsFilterCollapsed, setTagsFilterCollapsed] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
   const [datasetsLoading, setDatasetsLoading] = useState<boolean>(false);
   const [message, setMessage] = useState<string>("");
@@ -578,6 +579,25 @@ export default function HomePage() {
       setView((current) => retagView(current, imageId, annotationId, tag, action));
       const nextStats = await api.imageStats(datasetId);
       setImageStats(nextStats);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }, [datasetId]);
+
+  const deleteTagEverywhere = useCallback(async (tag: string) => {
+    if (!datasetId) {
+      return;
+    }
+    if (!window.confirm(`Delete the tag "${tag}" from every image and box?`)) {
+      return;
+    }
+    try {
+      await api.deleteTag(datasetId, tag);
+      setTagFilter((current) => current.filter((value) => value !== tag));
+      setView((current) => stripTag(current, tag));
+      setEmbeddingGallery((current) => stripTag(current, tag));
+      setImageStats(await api.imageStats(datasetId));
+      setMessage(`Deleted tag "${tag}"`);
     } catch (error) {
       setMessage(String(error));
     }
@@ -1556,18 +1576,18 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto flex h-dvh w-full max-w-[1920px] flex-col overflow-hidden px-4 sm:px-6 xl:px-8">
-      <header className="relative z-40 -mx-4 mb-4 shrink-0 border-b border-cyan-950/70 bg-[#020617]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
+      <header className="relative z-40 -mx-4 mb-4 shrink-0 border-b border-cyan-950/70 bg-[#020617]/95 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-cyan-300/55 to-emerald-300/0" />
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <BrandMark className="h-9 w-9 shrink-0 drop-shadow-[0_0_14px_rgba(34,211,238,0.28)]" />
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <BrandMark className="h-12 w-12 shrink-0 drop-shadow-[0_0_16px_rgba(34,211,238,0.28)]" />
             <div className="min-w-0">
-              <h1 className="text-lg font-semibold leading-none tracking-tight text-slate-50">
+              <h1 className="text-2xl font-semibold leading-none tracking-tight text-slate-50">
                 Data<span className="bg-gradient-to-r from-cyan-300 to-emerald-300 bg-clip-text text-transparent">Lens</span>
               </h1>
-              <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-slate-300">
+              <p className="mt-1.5 flex min-w-0 items-center gap-2 text-sm text-slate-300">
                 <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  className={`h-2 w-2 shrink-0 rounded-full ${
                     activeDataset ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" : "bg-slate-600"
                   }`}
                   aria-hidden="true"
@@ -1879,6 +1899,46 @@ export default function HomePage() {
                     />
                   </div>
                 </FilterBlock>
+                <FilterBlock
+                  title="Tags"
+                  summary={tagFilter.length > 0 ? tagFilter.join(", ") : (imageStats?.tags ?? []).length > 0 ? "All tags" : "No tags"}
+                  collapsed={tagsFilterCollapsed}
+                  onToggle={() => setTagsFilterCollapsed((current) => !current)}
+                >
+                  <div className="space-y-3">
+                    <p className="text-xs text-slate-500">
+                      Select tags to limit the gallery. Delete removes that tag from every image and box.
+                    </p>
+                    {(imageStats?.tags ?? []).length > 0 ? (
+                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                        {(imageStats?.tags ?? []).map((tag) => {
+                          const selected = tagFilter.includes(tag);
+                          return (
+                            <div key={tag} className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                className={`min-w-0 flex-1 truncate rounded-xl border px-3 py-2 text-left text-sm ${selected ? "border-cyan-400/60 bg-cyan-400/10 text-cyan-100" : "border-slate-800 bg-slate-950/80 text-slate-300"}`}
+                                onClick={() => setTagFilter((current) => current.includes(tag) ? current.filter((value) => value !== tag) : [...current, tag])}
+                              >
+                                {tag}
+                              </button>
+                              <button
+                                type="button"
+                                className="shrink-0 rounded-lg border border-slate-700 px-2 py-2 text-sm text-red-300 hover:border-red-400/50 hover:bg-red-950/40"
+                                aria-label={`Delete tag ${tag}`}
+                                onClick={() => void deleteTagEverywhere(tag)}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-400">No tags yet. Add one from an open image.</p>
+                    )}
+                  </div>
+                </FilterBlock>
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -1895,23 +1955,6 @@ export default function HomePage() {
                     Objects
                   </button>
                 </div>
-                {(imageStats?.tags ?? []).length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {(imageStats?.tags ?? []).map((tag) => {
-                      const selected = tagFilter.includes(tag);
-                      return (
-                        <button
-                          key={tag}
-                          type="button"
-                          className={`rounded-full border px-2 py-1 text-xs ${selected ? "border-cyan-400/60 bg-cyan-400/10 text-cyan-100" : "border-slate-700 text-slate-300"}`}
-                          onClick={() => setTagFilter((current) => current.includes(tag) ? current.filter((value) => value !== tag) : [...current, tag])}
-                        >
-                          {tag}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
                 {imageStats?.blur_max != null ? (
                   <label className="block text-xs text-slate-400">
                     Max blur
@@ -2040,7 +2083,9 @@ export default function HomePage() {
             >
               <div className="min-w-0 flex-1">
                 <h2 className="panel-title text-sm font-semibold">Predictions</h2>
-                <p className="mt-1 text-sm text-slate-400">{predictionsSummary}</p>
+                <p className="mt-1 truncate text-sm text-slate-400" title={predictionsSummary}>
+                  {predictionsSummary}
+                </p>
               </div>
               <ChevronButton collapsed={predictionsCollapsed} />
             </button>
@@ -2218,6 +2263,7 @@ export default function HomePage() {
               runColors={predictionColors}
               onSimilar={showSimilar}
               similarReady={activeEmbeddingRunId != null}
+              availableTags={imageStats?.tags ?? []}
               onTag={(imageId, annotationId, tag, action) => void changeTag(imageId, annotationId, tag, action)}
             />
           </section>
@@ -2317,11 +2363,11 @@ function DensityToggle({
   onChange: (density: GalleryDensity) => void;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-0.5">
-      <div className="grid grid-cols-2 gap-0.5">
+    <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-1">
+      <div className="grid grid-cols-2 gap-1">
         <button
           type="button"
-          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.14em] ${
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium uppercase tracking-[0.14em] ${
             density === "compact" ? "bg-cyan-500/15 text-cyan-200" : "text-slate-500"
           }`}
           onClick={() => onChange("compact")}
@@ -2330,7 +2376,7 @@ function DensityToggle({
         </button>
         <button
           type="button"
-          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.14em] ${
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium uppercase tracking-[0.14em] ${
             density === "comfortable" ? "bg-emerald-500/15 text-emerald-200" : "text-slate-500"
           }`}
           onClick={() => onChange("comfortable")}
@@ -3160,6 +3206,18 @@ function retagView(
     ...view,
     images: view.images.map((image) => image.id === imageId && annotationId == null ? { ...image, tags: nextTags(image.tags) } : image),
     annotations: view.annotations.map((annotation) => annotation.id === annotationId ? { ...annotation, tags: nextTags(annotation.tags) } : annotation)
+  };
+}
+
+function stripTag(view: ViewResult | null, tag: string): ViewResult | null {
+  if (!view) {
+    return view;
+  }
+  const without = (tags: string[] | undefined) => (tags ?? []).filter((value) => value !== tag);
+  return {
+    ...view,
+    images: view.images.map((image) => ({ ...image, tags: without(image.tags) })),
+    annotations: view.annotations.map((annotation) => ({ ...annotation, tags: without(annotation.tags) }))
   };
 }
 

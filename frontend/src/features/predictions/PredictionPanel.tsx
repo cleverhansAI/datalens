@@ -500,7 +500,7 @@ function PredictionRunSelect({
       <div className="mt-1">
         <button
           type="button"
-          className="input-surface flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm disabled:opacity-50"
+          className="input-surface flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden px-3 py-2 text-left text-sm disabled:opacity-50"
           disabled={runs.length === 0 || busy}
           aria-expanded={menuOpen}
           aria-haspopup="listbox"

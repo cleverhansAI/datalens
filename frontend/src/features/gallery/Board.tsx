@@ -18,6 +18,7 @@ type Props = {
   runColors?: Record<string, string>;
   onSimilar?: (imageId: number) => void;
   similarReady?: boolean;
+  availableTags?: string[];
   onTag?: (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => void;
 };
 
@@ -102,6 +103,7 @@ export function Board({
   runColors = {},
   onSimilar,
   similarReady = false,
+  availableTags = [],
   onTag
 }: Props) {
   const [selectedImageId, setSelectedImageId] = useState<number | null>(null);
@@ -288,8 +290,8 @@ export function Board({
       <div
         className={
           density === "compact"
-            ? "grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6"
-            : "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+            ? "grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6"
+            : "grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
         }
       >
         {unit === "object"
@@ -299,7 +301,7 @@ export function Board({
                 return null;
               }
               return (
-                <div key={annotation.id} className="card overflow-hidden p-2">
+                <div key={annotation.id} className="card overflow-hidden p-1.5">
                   <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
                     <img
                       src={api.imageUrl(image.file_path, annotation.bbox_xywh)}
@@ -312,7 +314,7 @@ export function Board({
               );
             })
           : visibleImages.map((img) => (
-          <div key={img.id} className="card overflow-hidden p-2">
+          <div key={img.id} className="card overflow-hidden p-1.5">
             <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(img.id)}>
               <AnnotatedImagePreview
                 image={img}
@@ -357,6 +359,7 @@ export function Board({
           onClose={() => setSelectedImageId(null)}
           onSimilar={onSimilar}
           similarReady={similarReady}
+          availableTags={availableTags}
           onTag={onTag}
         />
       ) : null}
@@ -465,6 +468,7 @@ function ImageDetailModal({
   onClose,
   onSimilar,
   similarReady = false,
+  availableTags = [],
   onTag
 }: {
   image: ViewImage;
@@ -486,6 +490,7 @@ function ImageDetailModal({
   onClose: () => void;
   onSimilar?: (imageId: number) => void;
   similarReady?: boolean;
+  availableTags?: string[];
   onTag?: (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => void;
 }) {
   const classGroups = useMemo(() => {
@@ -538,12 +543,32 @@ function ImageDetailModal({
   const [zoom, setZoom] = useState<ImageZoom>({ scale: 1, x: 0, y: 0 });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const tagSuggestions = useMemo(() => {
+    const query = tagDraft.trim().toLowerCase();
+    const used = new Set(image.tags ?? []);
+    return availableTags
+      .filter((tag) => !used.has(tag) && (query.length === 0 || tag.toLowerCase().includes(query)))
+      .slice(0, 8);
+  }, [availableTags, image.tags, tagDraft]);
+
+  function addImageTag(tag: string) {
+    const cleaned = tag.trim();
+    if (!cleaned) {
+      return;
+    }
+    onTag?.(image.id, null, cleaned, "add");
+    setTagDraft("");
+    setTagMenuOpen(false);
+  }
 
   useEffect(() => {
     const reset = { scale: 1, x: 0, y: 0 };
     zoomRef.current = reset;
     setZoom(reset);
     setSelectedKey(null);
+    setTagDraft("");
+    setTagMenuOpen(false);
   }, [image.id]);
 
   useEffect(() => {
@@ -778,23 +803,42 @@ function ImageDetailModal({
                     ))}
                   </div>
                   <form
-                    className="mt-2 flex gap-2"
+                    className="relative mt-2 flex gap-2"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      const tag = tagDraft.trim();
-                      if (!tag) {
-                        return;
-                      }
-                      onTag?.(image.id, null, tag, "add");
-                      setTagDraft("");
+                      addImageTag(tagDraft);
                     }}
                   >
                     <input
                       className="input-surface min-w-0 flex-1 px-2 py-1 text-xs"
                       value={tagDraft}
                       placeholder="Add tag"
-                      onChange={(event) => setTagDraft(event.target.value)}
+                      role="combobox"
+                      aria-expanded={tagMenuOpen && tagSuggestions.length > 0}
+                      aria-autocomplete="list"
+                      onFocus={() => setTagMenuOpen(true)}
+                      onBlur={() => setTagMenuOpen(false)}
+                      onChange={(event) => {
+                        setTagDraft(event.target.value);
+                        setTagMenuOpen(true);
+                      }}
                     />
+                    {tagMenuOpen && tagSuggestions.length > 0 ? (
+                      <ul className="absolute left-0 right-12 top-full z-20 mt-1 max-h-40 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 py-1 shadow-lg">
+                        {tagSuggestions.map((tag) => (
+                          <li key={tag}>
+                            <button
+                              type="button"
+                              className="block w-full truncate px-2 py-1 text-left text-xs text-slate-200 hover:bg-slate-800"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => addImageTag(tag)}
+                            >
+                              {tag}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                     <button type="submit" className="rounded-lg border border-slate-700 px-2 text-xs text-slate-200">
                       Add
                     </button>

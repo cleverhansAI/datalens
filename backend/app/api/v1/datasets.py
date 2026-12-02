@@ -54,6 +54,17 @@ def update_tag(dataset_id: str, request: TagUpdateRequest):
     return {"ok": True}
 
 
+@router.delete("/{dataset_id}/tags")
+def delete_tag(dataset_id: str, tag: str):
+    try:
+        repo.delete_tag(dataset_id, tag)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 @router.post("/{dataset_id}/quality")
 def score_quality(dataset_id: str):
     try:

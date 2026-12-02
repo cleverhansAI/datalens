@@ -135,6 +135,12 @@ def test_tags_round_trip_through_coco(tmp_path: Path) -> None:
         assert payload["annotations"][1]["tags"] == ["wrong-label"]
         reloaded = CocoDatasetLoader().load(path, {"protocol": "file", "options": {}})
         assert reloaded.annotations[1].tags == ["wrong-label"]
+        isolated.delete_tag(dataset.id, "wrong-label")
+        isolated.delete_tag(dataset.id, "train")
+        cleared = isolated.get_dataset_bundle(dataset.id)
+        assert cleared.images[0].tags == []
+        assert cleared.annotations[1].tags == []
+        assert "review" in cleared.annotations[0].tags
     finally:
         isolated.close()
         set_repo(previous)

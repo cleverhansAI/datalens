@@ -143,6 +143,10 @@ class ProjectStore:
             action=action
         )
 
+    def delete_tag(self, dataset_id: str, tag: str) -> None:
+        self._require_dataset(dataset_id)
+        self._open(dataset_id).delete_tag(dataset_id, tag)
+
     def update_image_appearance(
         self,
         dataset_id: str,

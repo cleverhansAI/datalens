@@ -405,6 +405,21 @@ class DuckDBRepository:
                     [dataset_id, annotation_id, cleaned]
                 )
 
+    def delete_tag(self, dataset_id: str, tag: str) -> None:
+        cleaned = tag.strip()
+        if not cleaned:
+            raise ValueError("Tag is empty")
+        with self._lock:
+            self._require_dataset(dataset_id)
+            self._conn.execute(
+                "DELETE FROM image_tags WHERE dataset_id = ? AND tag = ?",
+                [dataset_id, cleaned]
+            )
+            self._conn.execute(
+                "DELETE FROM annotation_tags WHERE dataset_id = ? AND tag = ?",
+                [dataset_id, cleaned]
+            )
+
     def update_image_appearance(
         self,
         dataset_id: str,

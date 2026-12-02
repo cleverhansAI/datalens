@@ -475,6 +475,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ image_id: imageId, annotation_id: annotationId ?? null, tag, action })
     }),
+  deleteTag: (datasetId: string, tag: string) =>
+    request<{ ok: boolean }>(`/datasets/${datasetId}/tags?tag=${encodeURIComponent(tag)}`, { method: "DELETE" }),
   scoreQuality: (datasetId: string) => request<TaskStatus>(`/datasets/${datasetId}/quality`, { method: "POST" }),
   duplicatesVisual: (datasetId: string) =>
     request<{ kind: string; key: string; image_ids: number[] }[]>(`/duplicates/${datasetId}/visual`),

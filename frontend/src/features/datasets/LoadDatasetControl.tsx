@@ -5,6 +5,16 @@ import { createPortal } from "react-dom";
 
 import { CloseButton } from "@/components/CloseButton";
 import { DirectoryBrowser } from "@/features/predictions/PredictionPanel";
+import {
+  activeStepLabel,
+  estimateRemainingSeconds,
+  formatRemaining,
+  recordStepSample,
+  stepFraction,
+  visibleLoadSteps,
+  type LoadStep,
+  type StepSample
+} from "@/features/datasets/loadProgress";
 import { api, type Dataset, type TaskStatus } from "@/lib/api";
 
 export function LoadDatasetControl({
@@ -52,6 +62,8 @@ function LoadDatasetDialog({
   const [browser, setBrowser] = useState<"annotations" | "images" | null>(null);
   const [task, setTask] = useState<TaskStatus | null>(null);
   const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const samplesRef = useRef<Record<string, StepSample[]>>({});
   const loading = task?.state === "queued" || task?.state === "running";
 
   useEffect(() => {
@@ -64,6 +76,26 @@ function LoadDatasetDialog({
     };
   }, []);
 
+  useEffect(() => {
+    if (!loading) {
+      return;
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  useEffect(() => {
+    const steps = task?.steps;
+    if (!steps || steps.length === 0) {
+      return;
+    }
+    const sampledAt = Date.now();
+    for (const step of steps) {
+      const previous = samplesRef.current[step.id] ?? [];
+      samplesRef.current[step.id] = recordStepSample(previous, step.completed, sampledAt);
+    }
+  }, [task]);
+
   async function loadDataset() {
     const source = annotationsPath.trim();
     const datasetName = name.trim();
@@ -71,15 +103,17 @@ function LoadDatasetDialog({
       return;
     }
     setError("");
+    samplesRef.current = {};
     setTask({
       task_id: "",
       state: "queued",
       progress: 0,
-      message: "Starting"
+      message: "Starting",
+      steps: []
     });
     try {
       const created = await api.createDatasetAsync(datasetName, source, imageRoot.trim() || null);
-      let status = created;
+      let status = created.task_id ? await api.taskStatus(created.task_id) : created;
       while (alive.current && (status.state === "queued" || status.state === "running")) {
         setTask(status);
         await wait(400);
@@ -123,7 +157,7 @@ function LoadDatasetDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="load-dataset-title"
-        className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-[0_30px_80px_rgba(2,6,23,0.65)]"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-[0_30px_80px_rgba(2,6,23,0.65)]"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -220,21 +254,7 @@ function LoadDatasetDialog({
         </div>
 
         {task ? (
-          <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3">
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Loading dataset</p>
-              <span className="font-mono text-sm tabular-nums text-slate-200">
-                {Math.round(Math.min(1, Math.max(0, task.progress)) * 100)}%
-              </span>
-            </div>
-            <div className="h-2 overflow-hidden rounded-full bg-slate-800">
-              <div
-                className={`h-full rounded-full transition-[width] duration-300 ${task.state === "failed" ? "bg-rose-500" : "bg-cyan-400"}`}
-                style={{ width: `${Math.min(1, Math.max(0, task.progress)) * 100}%` }}
-              />
-            </div>
-            <p className="mt-2 text-sm text-slate-300">{task.message || "Starting..."}</p>
-          </div>
+          <LoadProgressList task={task} now={now} samplesById={samplesRef.current} />
         ) : null}
         {error ? <p className="mt-3 text-sm text-rose-300">{error}</p> : null}
 
@@ -287,6 +307,98 @@ function LoadDatasetDialog({
     return null;
   }
   return createPortal(dialog, document.body);
+}
+
+function LoadProgressList({
+  task,
+  now,
+  samplesById
+}: {
+  task: TaskStatus;
+  now: number;
+  samplesById: Record<string, StepSample[]>;
+}) {
+  const steps = visibleLoadSteps(task.steps ?? []);
+  if (steps.length === 0) {
+    const fraction = Math.min(1, Math.max(0, task.progress));
+    return (
+      <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Loading dataset</p>
+          <span className="font-mono text-sm tabular-nums text-slate-200">{Math.round(fraction * 100)}%</span>
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+          <div
+            className={`h-full rounded-full ${task.state === "failed" ? "bg-rose-500" : "bg-cyan-400"}`}
+            style={{ width: `${fraction * 100}%` }}
+          />
+        </div>
+        <p className="mt-2 text-sm text-slate-300">{task.message || "Starting..."}</p>
+      </div>
+    );
+  }
+
+  const current = activeStepLabel(steps);
+  const remaining = task.state === "failed" ? null : estimateRemainingSeconds(steps, samplesById, now);
+  const eta = task.state === "failed" ? "Could not finish" : formatRemaining(remaining);
+
+  return (
+    <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Loading dataset</p>
+          <p className="mt-1 text-sm text-slate-100">
+            {task.state === "failed" ? task.message || "Could not load this dataset." : current}
+          </p>
+        </div>
+        <p className="shrink-0 text-right font-mono text-xs tabular-nums text-slate-300">{eta}</p>
+      </div>
+      <ul className="mt-3 space-y-3">
+        {steps.map((step) => {
+          const samples = samplesById[step.id] ?? [];
+          const fraction = stepFraction(step, samples, now);
+          const failed = task.state === "failed" && step.state === "running";
+          const barClass = failed ? "bg-rose-500" : step.state === "done" ? "bg-emerald-400" : "bg-cyan-400";
+          const labelClass = failed
+            ? "text-rose-200"
+            : step.state === "running"
+              ? "text-cyan-100"
+              : step.state === "done"
+                ? "text-slate-300"
+                : "text-slate-500";
+          return (
+            <li key={step.id}>
+              <div className="mb-1 flex items-center justify-between gap-3">
+                <span className={`text-xs ${labelClass}`}>
+                  {step.state === "running" ? "Current · " : ""}
+                  {step.label}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-slate-400">{stepCount(step)}</span>
+              </div>
+              <div
+                className="h-1.5 overflow-hidden rounded-full bg-slate-800"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={step.total}
+                aria-valuenow={step.completed}
+                aria-valuetext={step.label}
+                aria-label={step.label}
+              >
+                <div className={`h-full rounded-full ${barClass}`} style={{ width: `${fraction * 100}%` }} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function stepCount(step: LoadStep): string {
+  if (step.total <= 0) {
+    return step.state === "done" ? "Done" : "Waiting";
+  }
+  return `${step.completed.toLocaleString()} / ${step.total.toLocaleString()}`;
 }
 
 function fileStem(path: string): string {

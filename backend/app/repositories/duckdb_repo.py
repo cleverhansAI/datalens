@@ -20,6 +20,7 @@ from app.models.schemas import (
     SavedView,
     ViewSpec,
 )
+from app.services.load_progress import notify_progress
 
 
 @dataclass
@@ -166,7 +167,9 @@ class DuckDBRepository:
             )
             self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS blur DOUBLE")
             self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS brightness DOUBLE")
-            self._conn.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS polygon_json VARCHAR")
+            self._conn.execute(
+                "ALTER TABLE annotations ADD COLUMN IF NOT EXISTS polygon_json VARCHAR"
+            )
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS image_tags (
@@ -207,7 +210,7 @@ class DuckDBRepository:
         images: list[ImageRecord],
         annotations: list[AnnotationRecord],
         progress_callback: Callable[[float, str], None] | None = None,
-        dataset_id: str | None = None
+        dataset_id: str | None = None,
     ) -> Dataset:
         dataset_id = dataset_id or str(uuid4())
         created_at = datetime.now(tz=UTC).replace(tzinfo=None)
@@ -217,17 +220,15 @@ class DuckDBRepository:
             source_uri=source_uri,
             created_at=datetime.now(tz=UTC),
             image_count=len(images),
-            annotation_count=len(annotations)
+            annotation_count=len(annotations),
         )
-        if progress_callback:
-            progress_callback(0.84, "Creating dataset entry")
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO datasets (id, name, source_uri, created_at, image_count, annotation_count)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                [dataset_id, name, source_uri, created_at, len(images), len(annotations)]
+                [dataset_id, name, source_uri, created_at, len(images), len(annotations)],
             )
             if images:
                 self._insert_records_in_batches(
@@ -250,12 +251,11 @@ class DuckDBRepository:
                         img.avg_hue,
                         img.phash,
                         img.blur,
-                        img.brightness
+                        img.brightness,
                     ],
                     progress_callback=progress_callback,
-                    progress_start=0.84,
-                    progress_end=0.9,
-                    progress_message="Writing images to the database"
+                    step="write_images",
+                    progress_message="Adding images to the database",
                 )
             if annotations:
                 self._insert_records_in_batches(
@@ -279,12 +279,11 @@ class DuckDBRepository:
                         ann.bbox_xywh[3],
                         ann.area,
                         ann.aspect_ratio,
-                        json.dumps(ann.polygon) if ann.polygon else None
+                        json.dumps(ann.polygon) if ann.polygon else None,
                     ],
                     progress_callback=progress_callback,
-                    progress_start=0.9,
-                    progress_end=1.0,
-                    progress_message="Writing annotations to the database"
+                    step="write_annotations",
+                    progress_message="Adding annotations to the database",
                 )
             self._store_record_extras(dataset_id, images, annotations)
         if progress_callback:
@@ -297,36 +296,38 @@ class DuckDBRepository:
         *,
         records: list[ImageRecord] | list[AnnotationRecord],
         row_builder: Callable[[ImageRecord | AnnotationRecord], list],
-        progress_callback: Callable[[float, str], None] | None,
-        progress_start: float,
-        progress_end: float,
-        progress_message: str
+        progress_callback: Callable[..., None] | None,
+        step: str,
+        progress_message: str,
     ) -> None:
         total = len(records)
         if total == 0:
             return
-        if progress_callback:
-            progress_callback(progress_start, f"{progress_message} 0 of {total}")
+        notify_progress(
+            progress_callback,
+            0.0,
+            f"{progress_message} 0 of {total}",
+            completed=0,
+            total=total,
+            step=step,
+        )
         for start in range(0, total, self._insert_batch_size):
             batch = records[start : start + self._insert_batch_size]
             self._conn.executemany(sql, [row_builder(record) for record in batch])
-            if progress_callback:
-                completed = start + len(batch)
-                progress = progress_start + ((progress_end - progress_start) * completed / total)
-                progress_callback(progress, f"{progress_message} {completed} of {total}")
+            completed = start + len(batch)
+            notify_progress(
+                progress_callback,
+                completed / total,
+                f"{progress_message} {completed} of {total}",
+                completed=completed,
+                total=total,
+                step=step,
+            )
 
     def _store_record_extras(
-        self,
-        dataset_id: str,
-        images: list[ImageRecord],
-        annotations: list[AnnotationRecord]
+        self, dataset_id: str, images: list[ImageRecord], annotations: list[AnnotationRecord]
     ) -> None:
-        image_tags = [
-            (dataset_id, image.id, tag)
-            for image in images
-            for tag in image.tags
-            if tag
-        ]
+        image_tags = [(dataset_id, image.id, tag) for image in images for tag in image.tags if tag]
         annotation_tags = [
             (dataset_id, annotation.id, tag)
             for annotation in annotations
@@ -337,20 +338,21 @@ class DuckDBRepository:
         for image in images:
             for key, value in image.attributes.items():
                 if isinstance(value, bool):
-                    attributes.append((dataset_id, image.id, key, "true" if value else "false", None))
+                    attributes.append(
+                        (dataset_id, image.id, key, "true" if value else "false", None)
+                    )
                 elif isinstance(value, (int, float)):
                     attributes.append((dataset_id, image.id, key, None, float(value)))
                 elif value is not None and str(value) != "":
                     attributes.append((dataset_id, image.id, key, str(value), None))
         if image_tags:
             self._conn.executemany(
-                "INSERT INTO image_tags (dataset_id, image_id, tag) VALUES (?, ?, ?)",
-                image_tags
+                "INSERT INTO image_tags (dataset_id, image_id, tag) VALUES (?, ?, ?)", image_tags
             )
         if annotation_tags:
             self._conn.executemany(
                 "INSERT INTO annotation_tags (dataset_id, annotation_id, tag) VALUES (?, ?, ?)",
-                annotation_tags
+                annotation_tags,
             )
         if attributes:
             self._conn.executemany(
@@ -358,17 +360,11 @@ class DuckDBRepository:
                 INSERT INTO image_attributes (dataset_id, image_id, key, value_text, value_num)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                attributes
+                attributes,
             )
 
     def set_tag(
-        self,
-        dataset_id: str,
-        *,
-        image_id: int,
-        annotation_id: int | None,
-        tag: str,
-        action: str
+        self, dataset_id: str, *, image_id: int, annotation_id: int | None, tag: str, action: str
     ) -> None:
         cleaned = tag.strip()
         if not cleaned:
@@ -379,7 +375,7 @@ class DuckDBRepository:
                 if action == "remove":
                     self._conn.execute(
                         "DELETE FROM image_tags WHERE dataset_id = ? AND image_id = ? AND tag = ?",
-                        [dataset_id, image_id, cleaned]
+                        [dataset_id, image_id, cleaned],
                     )
                 else:
                     self._conn.execute(
@@ -388,12 +384,12 @@ class DuckDBRepository:
                         VALUES (?, ?, ?)
                         ON CONFLICT DO NOTHING
                         """,
-                        [dataset_id, image_id, cleaned]
+                        [dataset_id, image_id, cleaned],
                     )
             elif action == "remove":
                 self._conn.execute(
                     "DELETE FROM annotation_tags WHERE dataset_id = ? AND annotation_id = ? AND tag = ?",
-                    [dataset_id, annotation_id, cleaned]
+                    [dataset_id, annotation_id, cleaned],
                 )
             else:
                 self._conn.execute(
@@ -402,7 +398,7 @@ class DuckDBRepository:
                     VALUES (?, ?, ?)
                     ON CONFLICT DO NOTHING
                     """,
-                    [dataset_id, annotation_id, cleaned]
+                    [dataset_id, annotation_id, cleaned],
                 )
 
     def delete_tag(self, dataset_id: str, tag: str) -> None:
@@ -412,18 +408,17 @@ class DuckDBRepository:
         with self._lock:
             self._require_dataset(dataset_id)
             self._conn.execute(
-                "DELETE FROM image_tags WHERE dataset_id = ? AND tag = ?",
-                [dataset_id, cleaned]
+                "DELETE FROM image_tags WHERE dataset_id = ? AND tag = ?", [dataset_id, cleaned]
             )
             self._conn.execute(
                 "DELETE FROM annotation_tags WHERE dataset_id = ? AND tag = ?",
-                [dataset_id, cleaned]
+                [dataset_id, cleaned],
             )
 
     def update_image_appearance(
         self,
         dataset_id: str,
-        rows: list[tuple[int, float | None, float | None, str | None, float | None]]
+        rows: list[tuple[int, float | None, float | None, str | None, float | None]],
     ) -> None:
         with self._lock:
             self._require_dataset(dataset_id)
@@ -439,7 +434,7 @@ class DuckDBRepository:
                 [
                     (avg_hue, phash, blur, brightness, dataset_id, image_id)
                     for image_id, avg_hue, phash, blur, brightness in rows
-                ]
+                ],
             )
 
     def list_datasets(self) -> list[Dataset]:
@@ -458,18 +453,13 @@ class DuckDBRepository:
                 source_uri=row[2],
                 created_at=row[3].replace(tzinfo=UTC),
                 image_count=row[4],
-                annotation_count=row[5]
+                annotation_count=row[5],
             )
             for row in rows
         ]
 
     def create_saved_view(
-        self,
-        *,
-        dataset_id: str,
-        name: str,
-        description: str,
-        spec: ViewSpec
+        self, *, dataset_id: str, name: str, description: str, spec: ViewSpec
     ) -> SavedView:
         saved_view_id = str(uuid4())
         now = datetime.now(tz=UTC).replace(tzinfo=None)
@@ -479,7 +469,15 @@ class DuckDBRepository:
                 INSERT INTO saved_views (id, dataset_id, name, description, spec_json, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                [saved_view_id, dataset_id, name, description, self._dump_json(spec.model_dump(mode="json")), now, now]
+                [
+                    saved_view_id,
+                    dataset_id,
+                    name,
+                    description,
+                    self._dump_json(spec.model_dump(mode="json")),
+                    now,
+                    now,
+                ],
             )
         return SavedView(
             id=saved_view_id,
@@ -488,7 +486,7 @@ class DuckDBRepository:
             description=description,
             spec=spec,
             created_at=now.replace(tzinfo=UTC),
-            updated_at=now.replace(tzinfo=UTC)
+            updated_at=now.replace(tzinfo=UTC),
         )
 
     def list_saved_views(self, dataset_id: str) -> list[SavedView]:
@@ -500,7 +498,7 @@ class DuckDBRepository:
                 WHERE dataset_id = ?
                 ORDER BY updated_at DESC, created_at DESC
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
         return [self._saved_view_from_row(row) for row in rows]
 
@@ -512,7 +510,7 @@ class DuckDBRepository:
                 FROM saved_views
                 WHERE id = ?
                 """,
-                [saved_view_id]
+                [saved_view_id],
             ).fetchone()
         if row is None:
             raise KeyError(f"Saved view not found: {saved_view_id}")
@@ -524,7 +522,7 @@ class DuckDBRepository:
         *,
         name: str | None = None,
         description: str | None = None,
-        spec: ViewSpec | None = None
+        spec: ViewSpec | None = None,
     ) -> SavedView:
         current = self.get_saved_view(saved_view_id)
         updated_name = name if name is not None else current.name
@@ -543,8 +541,8 @@ class DuckDBRepository:
                     updated_description,
                     self._dump_json(updated_spec.model_dump(mode="json")),
                     updated_at,
-                    saved_view_id
-                ]
+                    saved_view_id,
+                ],
             )
         return SavedView(
             id=current.id,
@@ -553,7 +551,7 @@ class DuckDBRepository:
             description=updated_description,
             spec=updated_spec,
             created_at=current.created_at,
-            updated_at=updated_at.replace(tzinfo=UTC)
+            updated_at=updated_at.replace(tzinfo=UTC),
         )
 
     def delete_saved_view(self, saved_view_id: str) -> None:
@@ -577,7 +575,7 @@ class DuckDBRepository:
         status: str = "queued",
         artifact_path: str | None = None,
         artifact_paths: dict[str, str] | None = None,
-        error_message: str | None = None
+        error_message: str | None = None,
     ) -> RunRecord:
         run_id = str(uuid4())
         now = datetime.now(tz=UTC).replace(tzinfo=None)
@@ -597,13 +595,15 @@ class DuckDBRepository:
                     run_type,
                     status,
                     self._dump_json(config),
-                    self._dump_json(view_spec.model_dump(mode="json")) if view_spec is not None else None,
+                    self._dump_json(view_spec.model_dump(mode="json"))
+                    if view_spec is not None
+                    else None,
                     artifact_path,
                     self._dump_json(artifact_paths or {}),
                     error_message,
                     now,
-                    now
-                ]
+                    now,
+                ],
             )
         return RunRecord(
             id=run_id,
@@ -617,7 +617,7 @@ class DuckDBRepository:
             artifact_paths=artifact_paths or {},
             error_message=error_message,
             created_at=now.replace(tzinfo=UTC),
-            updated_at=now.replace(tzinfo=UTC)
+            updated_at=now.replace(tzinfo=UTC),
         )
 
     def get_run_record(self, run_id: str) -> RunRecord:
@@ -629,7 +629,7 @@ class DuckDBRepository:
                 FROM runs
                 WHERE id = ?
                 """,
-                [run_id]
+                [run_id],
             ).fetchone()
         if row is None:
             raise KeyError(f"Run not found: {run_id}")
@@ -645,7 +645,7 @@ class DuckDBRepository:
         view_spec: ViewSpec | None = None,
         artifact_path: str | None = None,
         artifact_paths: dict[str, str] | None = None,
-        error_message: str | None = None
+        error_message: str | None = None,
     ) -> RunRecord:
         current = self.get_run_record(run_id)
         updated_at = datetime.now(tz=UTC).replace(tzinfo=None)
@@ -661,7 +661,7 @@ class DuckDBRepository:
             artifact_paths=artifact_paths if artifact_paths is not None else current.artifact_paths,
             error_message=error_message if error_message is not None else current.error_message,
             created_at=current.created_at,
-            updated_at=updated_at.replace(tzinfo=UTC)
+            updated_at=updated_at.replace(tzinfo=UTC),
         )
         with self._lock:
             self._conn.execute(
@@ -682,8 +682,8 @@ class DuckDBRepository:
                     self._dump_json(next_record.artifact_paths),
                     next_record.error_message,
                     updated_at,
-                    run_id
-                ]
+                    run_id,
+                ],
             )
         return next_record
 
@@ -722,7 +722,7 @@ class DuckDBRepository:
                 {where_sql}
                 {order_sql}
                 """,
-                [dataset_id, *params]
+                [dataset_id, *params],
             ).fetchall()
         return [(int(row[0]), str(row[1])) for row in rows]
 
@@ -734,7 +734,7 @@ class DuckDBRepository:
         source_path: str,
         rows: list[tuple[int, int, int, str, float, float, float, float, float]],
         unknown_image_count: int,
-        progress: Callable[[int, int], None] | None = None
+        progress: Callable[[int, int], None] | None = None,
     ) -> PredictionRun:
         scores = [row[8] for row in rows]
         score_min = min(scores) if scores else 0.0
@@ -747,12 +747,11 @@ class DuckDBRepository:
                 SELECT id FROM prediction_runs
                 WHERE dataset_id = ? AND name = ?
                 """,
-                [dataset_id, name]
+                [dataset_id, name],
             ).fetchone()
             run_id = str(existing[0]) if existing is not None else str(uuid4())
             self._conn.execute(
-                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?",
-                [dataset_id, run_id]
+                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?", [dataset_id, run_id]
             )
             self._conn.execute("DELETE FROM prediction_runs WHERE id = ?", [run_id])
             self._conn.execute(
@@ -772,8 +771,8 @@ class DuckDBRepository:
                     len(rows),
                     unknown_image_count,
                     score_min,
-                    score_max
-                ]
+                    score_max,
+                ],
             )
             self._insert_prediction_rows(dataset_id, run_id, rows, progress)
         return PredictionRun(
@@ -785,7 +784,7 @@ class DuckDBRepository:
             detection_count=len(rows),
             unknown_image_count=unknown_image_count,
             score_min=score_min,
-            score_max=score_max
+            score_max=score_max,
         )
 
     def _insert_prediction_rows(
@@ -793,14 +792,14 @@ class DuckDBRepository:
         dataset_id: str,
         run_id: str,
         rows: list[tuple[int, int, int, str, float, float, float, float, float]],
-        progress: Callable[[int, int], None] | None
+        progress: Callable[[int, int], None] | None,
     ) -> None:
         total = len(rows)
         if progress is not None:
             progress(0, total)
         batch_size = max(1, self._prediction_insert_batch)
         for start in range(0, total, batch_size):
-            chunk = rows[start:start + batch_size]
+            chunk = rows[start : start + batch_size]
             self._append_prediction_chunk(dataset_id, run_id, chunk)
             if progress is not None:
                 progress(start + len(chunk), total)
@@ -809,7 +808,7 @@ class DuckDBRepository:
         self,
         dataset_id: str,
         run_id: str,
-        rows: list[tuple[int, int, int, str, float, float, float, float, float]]
+        rows: list[tuple[int, int, int, str, float, float, float, float, float]],
     ) -> None:
         import pyarrow as pa
 
@@ -826,7 +825,7 @@ class DuckDBRepository:
                 "bbox_y": pa.array([row[5] for row in rows], type=pa.float64()),
                 "bbox_w": pa.array([row[6] for row in rows], type=pa.float64()),
                 "bbox_h": pa.array([row[7] for row in rows], type=pa.float64()),
-                "score": pa.array([row[8] for row in rows], type=pa.float64())
+                "score": pa.array([row[8] for row in rows], type=pa.float64()),
             }
         )
         self._conn.register("prediction_batch", table)
@@ -856,7 +855,7 @@ class DuckDBRepository:
                 WHERE dataset_id = ?
                 ORDER BY created_at
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
         return [self._prediction_run_from_row(row) for row in rows]
 
@@ -869,7 +868,7 @@ class DuckDBRepository:
                 FROM prediction_runs
                 WHERE dataset_id = ? AND id = ?
                 """,
-                [dataset_id, run_id]
+                [dataset_id, run_id],
             ).fetchone()
         if row is None:
             raise KeyError(f"Prediction run not found: {run_id}")
@@ -879,18 +878,14 @@ class DuckDBRepository:
         with self._lock:
             self.get_prediction_run(dataset_id, run_id)
             self._conn.execute(
-                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?",
-                [dataset_id, run_id]
+                "DELETE FROM predictions WHERE dataset_id = ? AND run_id = ?", [dataset_id, run_id]
             )
             self._conn.execute(
-                "DELETE FROM prediction_runs WHERE dataset_id = ? AND id = ?",
-                [dataset_id, run_id]
+                "DELETE FROM prediction_runs WHERE dataset_id = ? AND id = ?", [dataset_id, run_id]
             )
 
     def list_prediction_rows(
-        self,
-        dataset_id: str,
-        run_id: str
+        self, dataset_id: str, run_id: str
     ) -> list[tuple[int, int, int, str, float, float, float, float, float]]:
         with self._lock:
             self.get_prediction_run(dataset_id, run_id)
@@ -901,7 +896,7 @@ class DuckDBRepository:
                 WHERE dataset_id = ? AND run_id = ?
                 ORDER BY id
                 """,
-                [dataset_id, run_id]
+                [dataset_id, run_id],
             ).fetchall()
         return [
             (
@@ -913,7 +908,7 @@ class DuckDBRepository:
                 float(row[5]),
                 float(row[6]),
                 float(row[7]),
-                float(row[8])
+                float(row[8]),
             )
             for row in rows
         ]
@@ -927,7 +922,7 @@ class DuckDBRepository:
                 FROM images
                 WHERE dataset_id = ?
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
         return {int(row[0]): str(row[1]) for row in rows}
 
@@ -944,14 +939,11 @@ class DuckDBRepository:
             detection_count=int(row[5]),
             unknown_image_count=int(row[6]),
             score_min=float(row[7]),
-            score_max=float(row[8])
+            score_max=float(row[8]),
         )
 
     def _require_dataset(self, dataset_id: str) -> None:
-        row = self._conn.execute(
-            "SELECT 1 FROM datasets WHERE id = ?",
-            [dataset_id]
-        ).fetchone()
+        row = self._conn.execute("SELECT 1 FROM datasets WHERE id = ?", [dataset_id]).fetchone()
         if row is None:
             raise KeyError(f"Dataset not found: {dataset_id}")
 
@@ -963,7 +955,7 @@ class DuckDBRepository:
                 FROM datasets
                 WHERE id = ?
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchone()
             if dataset_row is None:
                 raise KeyError(f"Dataset not found: {dataset_id}")
@@ -975,7 +967,7 @@ class DuckDBRepository:
                 WHERE dataset_id = ?
                 ORDER BY id
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
             ann_rows = self._conn.execute(
                 """
@@ -984,15 +976,15 @@ class DuckDBRepository:
                 WHERE dataset_id = ?
                 ORDER BY id
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
             image_tag_rows = self._conn.execute(
                 "SELECT image_id, tag FROM image_tags WHERE dataset_id = ? ORDER BY tag",
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
             annotation_tag_rows = self._conn.execute(
                 "SELECT annotation_id, tag FROM annotation_tags WHERE dataset_id = ? ORDER BY tag",
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
             attribute_rows = self._conn.execute(
                 """
@@ -1001,7 +993,7 @@ class DuckDBRepository:
                 WHERE dataset_id = ?
                 ORDER BY key
                 """,
-                [dataset_id]
+                [dataset_id],
             ).fetchall()
 
         dataset = Dataset(
@@ -1010,7 +1002,7 @@ class DuckDBRepository:
             source_uri=dataset_row[2],
             created_at=dataset_row[3].replace(tzinfo=UTC),
             image_count=dataset_row[4],
-            annotation_count=dataset_row[5]
+            annotation_count=dataset_row[5],
         )
         tags_by_image: dict[int, list[str]] = {}
         for image_id, tag in image_tag_rows:
@@ -1035,7 +1027,7 @@ class DuckDBRepository:
                 blur=row[8],
                 brightness=row[9],
                 tags=tags_by_image.get(int(row[0]), []),
-                attributes=attributes_by_image.get(int(row[0]), {})
+                attributes=attributes_by_image.get(int(row[0]), {}),
             )
             for row in image_rows
         ]
@@ -1049,7 +1041,7 @@ class DuckDBRepository:
                 area=row[8],
                 aspect_ratio=row[9],
                 tags=tags_by_annotation.get(int(row[0]), []),
-                polygon=json.loads(row[10]) if row[10] else None
+                polygon=json.loads(row[10]) if row[10] else None,
             )
             for row in ann_rows
         ]
@@ -1064,7 +1056,7 @@ class DuckDBRepository:
             description=row[3],
             spec=ViewSpec.model_validate(spec_data),
             created_at=row[5].replace(tzinfo=UTC),
-            updated_at=row[6].replace(tzinfo=UTC)
+            updated_at=row[6].replace(tzinfo=UTC),
         )
 
     def _run_record_from_row(self, row: tuple) -> RunRecord:
@@ -1083,7 +1075,7 @@ class DuckDBRepository:
             artifact_paths=self._load_json(row[8], {}),
             error_message=row[9],
             created_at=row[10].replace(tzinfo=UTC),
-            updated_at=row[11].replace(tzinfo=UTC)
+            updated_at=row[11].replace(tzinfo=UTC),
         )
 
     def _dump_json(self, payload: dict[str, object]) -> str:
@@ -1100,13 +1092,13 @@ _IMAGE_FILTER_COLUMNS = {
     "id": "images.id",
     "blur": "images.blur",
     "brightness": "images.brightness",
-    "avg_hue": "images.avg_hue"
+    "avg_hue": "images.avg_hue",
 }
 _ANNOTATION_FILTER_COLUMNS = {
     "class": "annotations.class_name",
     "area": "annotations.area",
     "bbox_width": "annotations.bbox_w",
-    "bbox_height": "annotations.bbox_h"
+    "bbox_height": "annotations.bbox_h",
 }
 _SORT_COLUMNS = {
     "id": "images.id",
@@ -1114,7 +1106,7 @@ _SORT_COLUMNS = {
     "directory_name": "images.directory_name",
     "width": "images.width",
     "height": "images.height",
-    "aspect_ratio": "images.aspect_ratio"
+    "aspect_ratio": "images.aspect_ratio",
 }
 
 
@@ -1223,8 +1215,14 @@ def _attribute_exists(clause: FilterClause, params: list[object]) -> str | None:
     key = clause.field.removeprefix("attr.")
     params.append(key)
     if clause.operator in {"eq", "contains"}:
-        params.append(str(clause.value).lower() if clause.operator == "contains" else str(clause.value))
-        compare = "lower(image_attributes.value_text) LIKE ?" if clause.operator == "contains" else "image_attributes.value_text = ?"
+        params.append(
+            str(clause.value).lower() if clause.operator == "contains" else str(clause.value)
+        )
+        compare = (
+            "lower(image_attributes.value_text) LIKE ?"
+            if clause.operator == "contains"
+            else "image_attributes.value_text = ?"
+        )
         if clause.operator == "contains":
             params[-1] = _like_contains(str(clause.value))
         return (

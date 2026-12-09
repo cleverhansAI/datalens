@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from app.models.schemas import ImageRecord
@@ -7,13 +8,19 @@ from app.repositories import repo
 
 
 class QualityService:
-    def fill_basic(self, images: list[ImageRecord]) -> None:
-        for image in images:
+    def fill_basic(
+        self,
+        images: list[ImageRecord],
+        on_progress: Callable[[int, int], None] | None = None
+    ) -> None:
+        total = len(images)
+        for index, image in enumerate(images, start=1):
             measured = self._measure(image.file_path, appearance=False)
-            if measured is None:
-                continue
-            image.avg_hue = measured["avg_hue"]
-            image.phash = measured["phash"]
+            if measured is not None:
+                image.avg_hue = measured["avg_hue"]
+                image.phash = measured["phash"]
+            if on_progress is not None:
+                on_progress(index, total)
 
     def score_appearance(self, dataset_id: str) -> dict[str, int]:
         bundle = repo.get_dataset_bundle(dataset_id)

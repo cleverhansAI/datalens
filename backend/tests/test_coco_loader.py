@@ -10,7 +10,7 @@ def test_coco_loader_validate_and_load(tmp_path: Path) -> None:
     coco = {
         "images": [{"id": 1, "file_name": "images/sample.jpg", "width": 800, "height": 600}],
         "annotations": [{"id": 10, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40]}],
-        "categories": [{"id": 1, "name": "car"}]
+        "categories": [{"id": 1, "name": "car"}],
     }
     coco_path = tmp_path / "sample.json"
     coco_path.write_text(json.dumps(coco), encoding="utf-8")
@@ -22,11 +22,12 @@ def test_coco_loader_validate_and_load(tmp_path: Path) -> None:
     loaded = loader.load(
         str(coco_path),
         {"protocol": "file", "image_root": "/tmp/data", "options": {}},
-        progress_callback=lambda progress, message: progress_updates.append((progress, message))
+        progress_callback=lambda progress, message: progress_updates.append((progress, message)),
     )
     assert loaded.dataset_name == "sample"
     assert len(loaded.images) == 1
     assert len(loaded.annotations) == 1
     assert loaded.images[0].directory_name == "images"
-    assert progress_updates[0] == (0.05, "Reading COCO JSON")
-    assert progress_updates[-1] == (0.8, "Prepared dataset records")
+    assert progress_updates[0] == (1.0, "Reading annotations 1 of 1")
+    assert progress_updates[-1] == (1.0, "Preparing annotations 1 of 1")
+    assert any(message == "Preparing images 1 of 1" for _, message in progress_updates)

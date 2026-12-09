@@ -7,6 +7,7 @@ from typing import Any
 
 from app.loaders.base import DatasetLoader, DatasetLoadResult, ValidationResult
 from app.models.schemas import AnnotationRecord, ImageRecord
+from app.services.load_progress import notify_progress
 from app.storage.fsspec_adapter import StorageAdapter
 
 
@@ -15,7 +16,9 @@ class CocoDatasetLoader(DatasetLoader):
         return source.endswith(".json")
 
     def validate(self, source: str, options: dict[str, Any]) -> ValidationResult:
-        storage = StorageAdapter(protocol=options.get("protocol", "file"), options=options.get("options"))
+        storage = StorageAdapter(
+            protocol=options.get("protocol", "file"), options=options.get("options")
+        )
         if not storage.exists(source):
             return ValidationResult(valid=False, errors=[f"COCO file not found: {source}"])
         try:
@@ -34,29 +37,34 @@ class CocoDatasetLoader(DatasetLoader):
         self,
         source: str,
         options: dict[str, Any],
-        progress_callback: Callable[[float, str], None] | None = None
+        progress_callback: Callable[..., None] | None = None,
     ) -> DatasetLoadResult:
-        if progress_callback:
-            progress_callback(0.05, "Reading COCO JSON")
-        storage = StorageAdapter(protocol=options.get("protocol", "file"), options=options.get("options"))
+        storage = StorageAdapter(
+            protocol=options.get("protocol", "file"), options=options.get("options")
+        )
         image_root = options.get("image_root")
         with storage.open(source, "r") as f:
             payload = json.load(f)
 
         image_count = len(payload["images"])
         annotation_count = len(payload["annotations"])
-        if progress_callback:
-            progress_callback(
-                0.1,
-                f"Loaded COCO JSON ({image_count} images, {annotation_count} annotations)"
-            )
+        if hasattr(progress_callback, "reserve"):
+            progress_callback.reserve("prepare_images", image_count)
+            progress_callback.reserve("prepare_annotations", annotation_count)
+            progress_callback.reserve("measure", image_count)
+            progress_callback.reserve("write_images", image_count)
+            progress_callback.reserve("write_annotations", annotation_count)
+        _report(progress_callback, "read", "Reading annotations", 1, 1)
 
-        categories = {cat["id"]: cat.get("name", f"class_{cat['id']}") for cat in payload["categories"]}
+        categories = {
+            cat["id"]: cat.get("name", f"class_{cat['id']}") for cat in payload["categories"]
+        }
         attribute_keys = _attribute_keys(payload["images"])
         images: list[ImageRecord] = []
         annotations: list[AnnotationRecord] = []
-        image_step = max(1, image_count // 20) if image_count else 1
-        annotation_step = max(1, annotation_count // 20) if annotation_count else 1
+        image_stride = _stride(image_count)
+        annotation_stride = _stride(annotation_count)
+        _report(progress_callback, "prepare_images", "Preparing images", 0, image_count)
 
         for index, image in enumerate(payload["images"], start=1):
             file_path = storage.join(image_root, image["file_name"])
@@ -72,15 +80,15 @@ class CocoDatasetLoader(DatasetLoader):
                     height=height,
                     aspect_ratio=aspect_ratio,
                     tags=_tag_list(image),
-                    attributes=_attributes(image, attribute_keys)
+                    attributes=_attributes(image, attribute_keys),
                 )
             )
-            if progress_callback and (index == image_count or index == 1 or index % image_step == 0):
-                progress_callback(
-                    0.1 + (0.25 * index / max(image_count, 1)),
-                    f"Prepared image metadata {index} of {image_count}"
-                )
+            if index == 1 or index == image_count or index % image_stride == 0:
+                _report(progress_callback, "prepare_images", "Preparing images", index, image_count)
 
+        _report(
+            progress_callback, "prepare_annotations", "Preparing annotations", 0, annotation_count
+        )
         for index, ann in enumerate(payload["annotations"], start=1):
             x, y, w, h = [float(v) for v in ann.get("bbox", [0, 0, 0, 0])]
             area = float(ann.get("area", w * h))
@@ -96,24 +104,40 @@ class CocoDatasetLoader(DatasetLoader):
                     area=area,
                     aspect_ratio=aspect_ratio,
                     tags=_tag_list(ann),
-                    polygon=_polygon(ann)
+                    polygon=_polygon(ann),
                 )
             )
-            if progress_callback and (index == annotation_count or index == 1 or index % annotation_step == 0):
-                progress_callback(
-                    0.35 + (0.45 * index / max(annotation_count, 1)),
-                    f"Prepared annotations {index} of {annotation_count}"
+            if index == 1 or index == annotation_count or index % annotation_stride == 0:
+                _report(
+                    progress_callback,
+                    "prepare_annotations",
+                    "Preparing annotations",
+                    index,
+                    annotation_count,
                 )
 
         dataset_name = Path(source).stem
-        if progress_callback:
-            progress_callback(0.8, "Prepared dataset records")
         return DatasetLoadResult(
-            dataset_name=dataset_name,
-            source_uri=source,
-            images=images,
-            annotations=annotations
+            dataset_name=dataset_name, source_uri=source, images=images, annotations=annotations
         )
+
+
+def _stride(count: int) -> int:
+    if count <= 200:
+        return 1
+    return max(1, count // 200)
+
+
+def _report(
+    callback: Callable[..., None] | None, step: str, label: str, completed: int, total: int
+) -> None:
+    if total <= 0 and completed <= 0:
+        message = label
+        fraction = 1.0
+    else:
+        message = f"{label} {completed} of {total}"
+        fraction = 0.0 if total <= 0 else completed / total
+    notify_progress(callback, fraction, message, completed=completed, total=total, step=step)
 
 
 _SKIP_IMAGE_KEYS = {
@@ -126,7 +150,7 @@ _SKIP_IMAGE_KEYS = {
     "license",
     "dataset_id",
     "tags",
-    "datalens_tags"
+    "datalens_tags",
 }
 _MAX_ATTRIBUTE_KEYS = 16
 
@@ -179,7 +203,9 @@ def _polygon(annotation: dict[str, Any]) -> list[list[float]] | None:
     for ring in segmentation:
         if not isinstance(ring, list) or not ring:
             continue
-        if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in ring):
+        if not all(
+            isinstance(value, (int, float)) and not isinstance(value, bool) for value in ring
+        ):
             continue
         rings.append([float(value) for value in ring])
     return rings or None

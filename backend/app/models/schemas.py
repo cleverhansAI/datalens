@@ -229,6 +229,14 @@ class RunRecord(BaseModel):
     updated_at: datetime
 
 
+class TaskStep(BaseModel):
+    id: str
+    label: str
+    state: Literal["pending", "running", "done"] = "pending"
+    completed: int = 0
+    total: int = 0
+
+
 class TaskStatus(BaseModel):
     task_id: str
     state: Literal["queued", "running", "done", "failed"] = "queued"
@@ -236,6 +244,7 @@ class TaskStatus(BaseModel):
     completed: int | None = None
     total: int | None = None
     message: str = ""
+    steps: list[TaskStep] = Field(default_factory=list)
     result: dict[str, Any] | None = None
 
 

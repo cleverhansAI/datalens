@@ -164,7 +164,7 @@ export function Board({
     [imagesById, selectedImageId]
   );
   const selectedImageIndex = useMemo(
-    () => (selectedImageId ? visibleImages.findIndex((img) => img.id === selectedImageId) : -1),
+    () => (selectedImageId == null ? -1 : visibleImages.findIndex((img) => img.id === selectedImageId)),
     [selectedImageId, visibleImages]
   );
 
@@ -186,7 +186,7 @@ export function Board({
   const hasMoreImages = hasBufferedImages || (hasRemoteImages && Boolean(onLoadMore));
 
   useEffect(() => {
-    if (loading || selectedImageId || !hasMoreImages || loadingMore) {
+    if (loading || selectedImageId != null || !hasMoreImages || loadingMore) {
       return;
     }
     const node = sentinelRef.current;
@@ -228,7 +228,7 @@ export function Board({
   }
 
   useEffect(() => {
-    if (!view || !selectedImageId) {
+    if (!view || selectedImageId == null) {
       return;
     }
     const imageStillVisible = unit === "object"

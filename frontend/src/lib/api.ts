@@ -353,6 +353,14 @@ export type BrowseResult = {
   places?: BrowsePlace[];
 };
 
+export type TaskStep = {
+  id: string;
+  label: string;
+  state: "pending" | "running" | "done";
+  completed: number;
+  total: number;
+};
+
 export type TaskStatus = {
   task_id: string;
   state: "queued" | "running" | "done" | "failed";
@@ -360,6 +368,7 @@ export type TaskStatus = {
   completed?: number | null;
   total?: number | null;
   message: string;
+  steps?: TaskStep[];
   result?: Record<string, unknown> | null;
 };
 

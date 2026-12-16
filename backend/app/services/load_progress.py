@@ -65,6 +65,13 @@ class LoadProgress:
             step["total"] = max(0, int(total))
         self._emit(force=True)
 
+    def start(self, step_id: str) -> None:
+        step = self._step(step_id)
+        if step["state"] == "done":
+            return
+        step["state"] = "running"
+        self._emit(force=True)
+
     def update(self, step_id: str, completed: int, total: int | None = None) -> None:
         step = self._step(step_id)
         if total is not None:

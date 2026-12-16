@@ -18,6 +18,7 @@ import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import { StatsPanels } from "@/features/dashboards/StatsPanels";
 import { EmbeddingMap } from "@/features/embeddings/EmbeddingMap";
+import { MetricProgress } from "@/features/predictions/MetricProgress";
 import { PredictionCharts } from "@/features/predictions/PredictionCharts";
 import {
   defaultPredictionSettings,
@@ -72,6 +73,7 @@ export default function HomePage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const galleryPageRef = useRef(1);
   const viewGenerationRef = useRef(0);
+  const metricEpochRef = useRef(0);
   const galleryAbortRef = useRef<AbortController | null>(null);
   const embeddingGalleryPageRef = useRef(0);
   const embeddingGalleryRequestRef = useRef(0);
@@ -111,6 +113,7 @@ export default function HomePage() {
   const [predictionRuns, setPredictionRuns] = useState<PredictionRun[]>([]);
   const [predictionSettings, setPredictionSettings] = useState<PredictionSettings>(defaultPredictionSettings);
   const [predictionSummary, setPredictionSummary] = useState<PredictionSummary | null>(null);
+  const [metricTask, setMetricTask] = useState<ApiTaskStatus | null>(null);
   const [predictionPath, setPredictionPath] = useState("");
   const [predictionName, setPredictionName] = useState("");
   const [predictionBusy, setPredictionBusy] = useState(false);
@@ -745,6 +748,8 @@ export default function HomePage() {
       return;
     }
     const generation = ++viewGenerationRef.current;
+    const metricEpoch = ++metricEpochRef.current;
+    setMetricTask(null);
     galleryAbortRef.current?.abort();
     const controller = new AbortController();
     galleryAbortRef.current = controller;
@@ -761,27 +766,34 @@ export default function HomePage() {
             buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
             signal
           );
-          const summary = predictionFilter
-            ? await api.predictionSummary(datasetId, {
-                run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
-                score_threshold: predictionFilter.score_threshold,
-                iou_threshold: predictionFilter.iou_threshold,
-                ignored_classes: predictionFilter.ignored_classes,
-                class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
-                class_names: predictionFilter.classes,
-                min_width: predictionFilter.min_width,
-                max_width: predictionFilter.max_width,
-                min_height: predictionFilter.min_height,
-                max_height: predictionFilter.max_height,
-                view: currentViewSpec
-              }, signal)
-            : null;
           if (generation !== viewGenerationRef.current || signal.aborted) {
             return;
           }
           setView(result);
-          setPredictionSummary(summary);
+          setLoading(false);
           setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
+          if (!predictionFilter) {
+            setPredictionSummary(null);
+            setMetricTask(null);
+            return;
+          }
+          const task = await api.predictionSummaryAsync(datasetId, {
+            run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
+            score_threshold: predictionFilter.score_threshold,
+            iou_threshold: predictionFilter.iou_threshold,
+            ignored_classes: predictionFilter.ignored_classes,
+            class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
+            class_names: predictionFilter.classes,
+            min_width: predictionFilter.min_width,
+            max_width: predictionFilter.max_width,
+            min_height: predictionFilter.min_height,
+            max_height: predictionFilter.max_height,
+            view: currentViewSpec
+          }, signal);
+          if (generation !== viewGenerationRef.current || metricEpoch !== metricEpochRef.current || signal.aborted) {
+            return;
+          }
+          setMetricTask(task);
         } catch (error) {
           if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
             return;
@@ -799,6 +811,48 @@ export default function HomePage() {
       controller.abort();
     };
   }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter, sessionReady, viewReloadTick]);
+
+  const metricTaskId = metricTask && (metricTask.state === "queued" || metricTask.state === "running")
+    ? metricTask.task_id
+    : null;
+
+  useEffect(() => {
+    if (!metricTaskId) {
+      return;
+    }
+    const taskId = metricTaskId;
+    const epoch = metricEpochRef.current;
+    let cancelled = false;
+
+    async function pollMetricTask() {
+      try {
+        const nextStatus = await api.taskStatus(taskId);
+        if (cancelled || epoch !== metricEpochRef.current) {
+          return;
+        }
+        setMetricTask(nextStatus);
+        if (nextStatus.state === "done" && nextStatus.result) {
+          setPredictionSummary(nextStatus.result as PredictionSummary);
+        }
+        if (nextStatus.state === "failed") {
+          setMessage(nextStatus.message || "Could not calculate metrics.");
+        }
+      } catch (error) {
+        if (!cancelled && epoch === metricEpochRef.current) {
+          setMessage(String(error));
+        }
+      }
+    }
+
+    void pollMetricTask();
+    const timer = window.setInterval(() => {
+      void pollMetricTask();
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [metricTaskId]);
 
   const loadMoreImages = useCallback(async () => {
     const generation = viewGenerationRef.current;
@@ -2179,6 +2233,7 @@ export default function HomePage() {
               showImageMetrics={false}
             />
           </section>
+          {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} /> : null}
           {predictionSummary && predictionSettings.activeRunId ? (
             <PredictionCharts
               summary={predictionSummary}

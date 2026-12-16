@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import ReactECharts from "echarts-for-react";
 import type { ObjectCountFilter, ViewResult } from "@/lib/api";
 
+const CLASS_CHART_LIMIT = 20;
 const SIZE_BUCKETS = [
   { key: "small", label: "Small", color: "#22d3ee" },
   { key: "medium", label: "Medium", color: "#fbbf24" },
@@ -34,6 +35,9 @@ export function StatsPanels({
   const classEntries = Object.entries(view?.class_distribution ?? {}).sort(
     (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
   );
+  const [classesExpanded, setClassesExpanded] = useState(false);
+  const [sizesExpanded, setSizesExpanded] = useState(false);
+  const visibleClassEntries = classesExpanded ? classEntries : classEntries.slice(0, CLASS_CHART_LIMIT);
   const hasClassSelection = selectedClasses.length > 0;
   const selectedClassSet = new Set(selectedClasses);
   const sizeEntries = Object.entries(view?.size_buckets_per_class ?? {})
@@ -45,6 +49,7 @@ export function StatsPanels({
       total: (buckets.small ?? 0) + (buckets.medium ?? 0) + (buckets.large ?? 0)
     }))
     .sort((left, right) => right.total - left.total || left.className.localeCompare(right.className));
+  const visibleSizeEntries = sizesExpanded ? sizeEntries : sizeEntries.slice(0, CLASS_CHART_LIMIT);
   const imageMetrics = useMemo(() => {
     if (!view || view.images.length === 0) {
       return {
@@ -99,7 +104,7 @@ export function StatsPanels({
     yAxis: {
       type: "category",
       inverse: true,
-      data: classEntries.map(([className]) => className),
+      data: visibleClassEntries.map(([className]) => className),
       axisLabel: { color: "#94a3b8", width: 128, overflow: "truncate" },
       axisLine: { lineStyle: { color: "#334155" } },
       axisTick: { show: false }
@@ -108,7 +113,7 @@ export function StatsPanels({
       {
         type: "bar",
         barMaxWidth: 18,
-        data: classEntries.map(([className, value]) => ({
+        data: visibleClassEntries.map(([className, value]) => ({
           value,
           itemStyle: {
             color: hasClassSelection
@@ -171,7 +176,7 @@ export function StatsPanels({
     yAxis: {
       type: "category",
       inverse: true,
-      data: sizeEntries.map((entry) => entry.className),
+      data: visibleSizeEntries.map((entry) => entry.className),
       axisLabel: { color: "#94a3b8", width: 128, overflow: "truncate" },
       axisLine: { lineStyle: { color: "#334155" } },
       axisTick: { show: false }
@@ -183,7 +188,7 @@ export function StatsPanels({
       barMaxWidth: 18,
       color: bucket.color,
       itemStyle: { color: bucket.color },
-      data: sizeEntries.map((entry) => {
+      data: visibleSizeEntries.map((entry) => {
         const endBucket = entry.large > 0 ? "large" : entry.medium > 0 ? "medium" : "small";
         const selected = selectedClassSet.has(entry.className);
         return {
@@ -367,11 +372,11 @@ export function StatsPanels({
   };
   const panelClassName = embedded ? "rounded-lg border border-slate-800 bg-slate-900/60 p-2.5" : "card p-4";
   const chartHeight = embedded ? (showImageMetrics ? 190 : 240) : 250;
-  const classCount = Math.max(classEntries.length, sizeEntries.length, 1);
-  const classChartHeight = Math.max(chartHeight, classCount * 26 + 64);
+  const classChartHeight = Math.max(chartHeight, visibleClassEntries.length * 26 + 64);
+  const sizeChartHeight = Math.max(chartHeight, visibleSizeEntries.length * 26 + 64);
 
   return (
-    <div className={`grid grid-cols-1 gap-2 ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
+    <div className={`grid grid-cols-1 items-start gap-2 ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
       {showImageMetrics ? (
         <div className={panelClassName}>
           <h3 className="panel-title text-sm font-semibold">Image Metrics</h3>
@@ -418,6 +423,11 @@ export function StatsPanels({
             }
           }}
         />
+        <ChartClassToggle
+          total={classEntries.length}
+          expanded={classesExpanded}
+          onToggle={() => setClassesExpanded((current) => !current)}
+        />
       </div>
       <div className={panelClassName}>
         <div className="mb-1.5 flex items-center justify-between gap-3">
@@ -427,7 +437,7 @@ export function StatsPanels({
         <ReactECharts
           option={sizeOption}
           notMerge
-          style={{ height: classChartHeight }}
+          style={{ height: sizeChartHeight }}
           onEvents={{
             click: (params: { name?: string; componentType?: string }) => {
               if (params.componentType === "series" && params.name) {
@@ -435,6 +445,11 @@ export function StatsPanels({
               }
             }
           }}
+        />
+        <ChartClassToggle
+          total={sizeEntries.length}
+          expanded={sizesExpanded}
+          onToggle={() => setSizesExpanded((current) => !current)}
         />
       </div>
       <div className={panelClassName}>
@@ -477,5 +492,30 @@ export function StatsPanels({
         <ReactECharts option={centerOption} style={{ height: chartHeight }} />
       </div>
     </div>
+  );
+}
+
+function ChartClassToggle({
+  total,
+  expanded,
+  onToggle
+}: {
+  total: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const hidden = total - CLASS_CHART_LIMIT;
+  if (hidden <= 0) {
+    return null;
+  }
+  return (
+    <button
+      type="button"
+      className="mt-2 rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400 hover:border-slate-600 hover:text-slate-200"
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
+      {expanded ? `Show first ${CLASS_CHART_LIMIT}` : `Show ${hidden.toLocaleString()} more`}
+    </button>
   );
 }

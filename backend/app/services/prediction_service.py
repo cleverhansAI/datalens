@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.core.workspace import load_stored_path
 from app.models.schemas import (
+    AnnotationRecord,
     CalibrationBinRecord,
     ClassMetricRecord,
     ConfusionCellRecord,
@@ -21,6 +22,7 @@ from app.models.schemas import (
     PRPointRecord,
     RunMetricRecord,
     SizeBinRecord,
+    ViewSpec,
 )
 from app.repositories import repo
 from app.services.detection_eval import (
@@ -40,6 +42,7 @@ from app.services.detection_eval import (
     size_window_from,
     slice_stats,
 )
+from app.services.load_progress import LoadProgress
 
 
 class PredictionService:
@@ -50,13 +53,15 @@ class PredictionService:
         self._image_ids: dict[str, set[int]] = {}
         self._categories: dict[str, dict[int, str]] = {}
         self._matches: dict[tuple[str, str, float, tuple[str, ...]], dict[int, ImageEval]] = {}
-        self._ap: dict[tuple[str, str, tuple[str, ...]], dict[str, tuple[float | None, float | None]]] = {}
+        self._ap: dict[
+            tuple[str, str, tuple[str, ...]], dict[str, tuple[float | None, float | None]]
+        ] = {}
 
     def load(
         self,
         dataset_id: str,
         request: PredictionLoadRequest,
-        progress_callback: Callable[..., None] | None = None
+        progress_callback: Callable[..., None] | None = None,
     ) -> PredictionRun:
         bundle = repo.get_dataset_bundle(dataset_id)
         source = self._resolve_path(request.path)
@@ -69,13 +74,15 @@ class PredictionService:
         name = request.name or Path(source).stem
 
         def on_saved(done: int, total: int) -> None:
-            fraction = _SAVE_START if total == 0 else _SAVE_START + (1.0 - _SAVE_START) * (done / total)
+            fraction = (
+                _SAVE_START if total == 0 else _SAVE_START + (1.0 - _SAVE_START) * (done / total)
+            )
             report(
                 fraction,
                 f"Saving boxes ({done:,} / {total:,})",
                 completed=done,
                 total=total,
-                force=done in (0, total)
+                force=done in (0, total),
             )
 
         run = repo.replace_prediction_run(
@@ -84,7 +91,7 @@ class PredictionService:
             source_path=source,
             rows=rows,
             unknown_image_count=unknown_count,
-            progress=on_saved
+            progress=on_saved,
         )
         self._invalidate(dataset_id, run.id)
         report(1.0, f"Loaded {run.detection_count:,} boxes", force=True)
@@ -97,27 +104,72 @@ class PredictionService:
         repo.delete_prediction_run(dataset_id, run_id)
         self._invalidate(dataset_id, run_id)
 
-    def summary(self, dataset_id: str, request: PredictionSummaryRequest) -> PredictionSummary:
+    def summary(
+        self,
+        dataset_id: str,
+        request: PredictionSummaryRequest,
+        progress_callback: Callable[..., None] | None = None,
+    ) -> PredictionSummary:
+        tracker = LoadProgress(progress_callback)
+        tracker.define(
+            [
+                ("view", "Applying the current view"),
+                ("load_gt", "Loading ground truth"),
+                ("load_detections", "Loading detections"),
+                ("match", "Matching boxes"),
+                ("ap", "Average precision"),
+                ("summarize", "Summarizing metrics"),
+            ]
+        )
         runs = self.list_runs(dataset_id)
         by_id = {run.id: run for run in runs}
         selected = request.run_ids or [run.id for run in runs]
         ignored = set(request.ignored_classes)
-        image_ids = self._view_image_ids(dataset_id, request)
+        if _view_limits_images(request.view):
+            tracker.start("view")
+            image_ids = self._view_image_ids(dataset_id, request)
+            tracker.update("view", 1, 1)
+        else:
+            image_ids = None
+            tracker.update("view", 0, 0)
         records: list[RunMetricRecord] = []
         notes: list[str] = []
+
+        def report_ap(done: int, total: int) -> None:
+            tracker.update("ap", done, total)
+
         for run_id in selected:
             run = by_id.get(run_id)
             if run is None:
                 raise KeyError(f"Prediction run not found: {run_id}")
-            matches = self._matches_for(dataset_id, run_id, request.iou_threshold, ignored)
-            ap_by_class = self._ap_for(dataset_id, run_id, ignored)
+            matches = self._matches_for(
+                dataset_id,
+                run_id,
+                request.iou_threshold,
+                ignored,
+                tracker=tracker,
+            )
             if image_ids is not None:
-                matches = {image_id: image for image_id, image in matches.items() if image_id in image_ids}
+                matches = {
+                    image_id: image for image_id, image in matches.items() if image_id in image_ids
+                }
                 ap_by_class = class_average_precision(
-                    [box for box in self._ground_truth_boxes(dataset_id) if box.image_id in image_ids],
-                    [box for box in self._prediction_boxes(dataset_id, run_id) if box.image_id in image_ids],
-                    ignored_classes=ignored
+                    [
+                        box
+                        for box in self._ground_truth_boxes(dataset_id)
+                        if box.image_id in image_ids
+                    ],
+                    [
+                        box
+                        for box in self._prediction_boxes(dataset_id, run_id)
+                        if box.image_id in image_ids
+                    ],
+                    ignored_classes=ignored,
+                    on_progress=report_ap,
                 )
+            else:
+                ap_by_class = self._ap_for(dataset_id, run_id, ignored, on_progress=report_ap)
+            tracker.start("summarize")
             size = _size_window(request)
             selected_classes = _selected_classes(request)
             scoped_ap = ap_by_class
@@ -131,16 +183,20 @@ class PredictionService:
                 iou_threshold=request.iou_threshold,
                 classes=selected_classes,
                 ap_by_class=scoped_ap,
-                size=size
+                size=size,
             )
-            class_rows = headline.per_class if selected_classes is None else operating_metrics(
-                matches,
-                score_threshold=request.score_threshold,
-                iou_threshold=request.iou_threshold,
-                classes=None,
-                ap_by_class=ap_by_class,
-                size=size
-            ).per_class
+            class_rows = (
+                headline.per_class
+                if selected_classes is None
+                else operating_metrics(
+                    matches,
+                    score_threshold=request.score_threshold,
+                    iou_threshold=request.iou_threshold,
+                    classes=None,
+                    ap_by_class=ap_by_class,
+                    size=size,
+                ).per_class
+            )
             ap50, ap5095 = mean_ap(scoped_ap)
             records.append(
                 RunMetricRecord(
@@ -168,12 +224,14 @@ class PredictionService:
                             fp=item.fp,
                             fn=item.fn,
                             ap50=item.ap50,
-                            ap50_95=item.ap50_95
+                            ap50_95=item.ap50_95,
                         )
                         for item in class_rows
                     ],
                     pr_curve=[
-                        PRPointRecord(score=point.score, precision=point.precision, recall=point.recall)
+                        PRPointRecord(
+                            score=point.score, precision=point.precision, recall=point.recall
+                        )
                         for point in headline.pr_curve
                     ],
                     calibration=[
@@ -183,7 +241,7 @@ class PredictionService:
                             high=item.high,
                             count=item.count,
                             mean_score=item.mean_score,
-                            precision=item.precision
+                            precision=item.precision,
                         )
                         for item in headline.calibration
                     ],
@@ -195,26 +253,36 @@ class PredictionService:
                             high=item.high,
                             gt_count=item.gt_count,
                             matched=item.matched,
-                            recall=item.recall
+                            recall=item.recall,
                         )
                         for item in headline.size_bins
                     ],
                     confusion=[
-                        ConfusionCellRecord(gt_class=cell.gt_class, pred_class=cell.pred_class, count=cell.count)
+                        ConfusionCellRecord(
+                            gt_class=cell.gt_class, pred_class=cell.pred_class, count=cell.count
+                        )
                         for cell in headline.confusion[:24]
-                    ]
+                    ],
                 )
             )
+            tracker.update("summarize", 1, 1)
             if run.score_min >= 0.05:
                 notes.append(
-                    f"{run.name} starts at score {run.score_min:.2f}, so AP only reflects the loaded boxes."
+                    f"{run.name} starts at score {run.score_min:.2f}, "
+                    "so AP only reflects the loaded boxes."
                 )
         selected_classes = _selected_classes(request)
         if selected_classes is not None:
             names = ", ".join(sorted(selected_classes))
-            notes.append(f"Metrics combine the selected classes ({names}) at the current score, IoU, and box size.")
+            notes.append(
+                f"Metrics combine the selected classes ({names}) "
+                "at the current score, IoU, and box size."
+            )
         if _size_window(request) is not None:
-            notes.append("Precision, recall, and F1 count boxes inside the selected width and height. AP still uses every box size.")
+            notes.append(
+                "Precision, recall, and F1 count boxes inside the selected width and height. "
+                "AP still uses every box size."
+            )
         if image_ids is not None:
             notes.append("Metrics use the images in the current view.")
         return PredictionSummary(
@@ -227,28 +295,23 @@ class PredictionService:
             max_width=request.max_width,
             min_height=request.min_height,
             max_height=request.max_height,
-            note=" ".join(notes)
+            note=" ".join(notes),
         )
 
     def filter_image_ids(
-        self,
-        dataset_id: str,
-        candidate_ids: list[int],
-        prediction_filter: PredictionFilter
+        self, dataset_id: str, candidate_ids: list[int], prediction_filter: PredictionFilter
     ) -> list[int] | None:
-        if not prediction_filter.active_run_id:
+        if not prediction_filter.active_run_id or not _image_selection_active(prediction_filter):
             return None
         ignored = set(prediction_filter.ignored_classes)
         classes = set(prediction_filter.classes)
-        active = self._slice_map(dataset_id, prediction_filter.active_run_id, prediction_filter, ignored, classes)
+        active = self._slice_map(
+            dataset_id, prediction_filter.active_run_id, prediction_filter, ignored, classes
+        )
         other = None
         if prediction_filter.compare_run_id:
             other = self._slice_map(
-                dataset_id,
-                prediction_filter.compare_run_id,
-                prediction_filter,
-                ignored,
-                classes
+                dataset_id, prediction_filter.compare_run_id, prediction_filter, ignored, classes
             )
         matches = None
         bin_ids = None
@@ -257,9 +320,11 @@ class PredictionService:
                 dataset_id,
                 prediction_filter.active_run_id,
                 prediction_filter.iou_threshold,
-                ignored
+                ignored,
             )
-            bin_ids = images_in_score_bin(matches, bin_index=prediction_filter.score_bin, classes=classes)
+            bin_ids = images_in_score_bin(
+                matches, bin_index=prediction_filter.score_bin, classes=classes
+            )
         confusion_ids = None
         if prediction_filter.confusion_gt and prediction_filter.confusion_pred:
             if matches is None:
@@ -267,7 +332,7 @@ class PredictionService:
                     dataset_id,
                     prediction_filter.active_run_id,
                     prediction_filter.iou_threshold,
-                    ignored
+                    ignored,
                 )
             confusion_ids = images_for_confusion(
                 matches,
@@ -275,7 +340,7 @@ class PredictionService:
                 pred_class=prediction_filter.confusion_pred,
                 score_threshold=prediction_filter.score_threshold,
                 classes=classes or None,
-                size=_size_window(prediction_filter)
+                size=_size_window(prediction_filter),
             )
         return select_image_ids(
             candidate_ids,
@@ -288,29 +353,59 @@ class PredictionService:
             compare=prediction_filter.compare_run_id is not None,
             class_or_size=_has_size_constraint(prediction_filter),
             bin_ids=bin_ids,
-            confusion_ids=confusion_ids
+            confusion_ids=confusion_ids,
         )
 
     def overlays_for_images(
         self,
         dataset_id: str,
         image_ids: list[int],
-        prediction_filter: PredictionFilter
+        prediction_filter: PredictionFilter,
+        annotations: list[AnnotationRecord] | None = None,
     ) -> tuple[list[PredictionBoxRecord], list[GtMatchRecord]]:
-        if not prediction_filter.active_run_id:
+        if not prediction_filter.active_run_id or not image_ids:
             return [], []
         ignored = set(prediction_filter.ignored_classes)
         classes = set(prediction_filter.classes)
         visible = prediction_filter.visible_run_ids or [prediction_filter.active_run_id]
         runs = {run.id: run for run in self.list_runs(dataset_id)}
-        wanted = set(image_ids)
+        wanted_ids = list(dict.fromkeys(image_ids))
+        wanted = set(wanted_ids)
+        ground_truth = [
+            Box(
+                id=annotation.id,
+                image_id=annotation.image_id,
+                class_id=annotation.class_id,
+                class_name=annotation.class_name,
+                bbox=annotation.bbox_xywh,
+                score=1.0,
+            )
+            for annotation in (annotations or [])
+            if annotation.image_id in wanted
+        ]
         boxes: list[PredictionBoxRecord] = []
         gt_matches: list[GtMatchRecord] = []
         for run_id in visible:
             run = runs.get(run_id)
             if run is None:
                 continue
-            matches = self._matches_for(dataset_id, run_id, prediction_filter.iou_threshold, ignored)
+            predictions = [
+                Box(
+                    id=row[0],
+                    image_id=row[1],
+                    class_id=row[2],
+                    class_name=row[3],
+                    bbox=(row[4], row[5], row[6], row[7]),
+                    score=row[8],
+                )
+                for row in repo.list_prediction_rows_for_images(dataset_id, run_id, wanted_ids)
+            ]
+            matches = match_predictions(
+                ground_truth,
+                predictions,
+                iou_threshold=prediction_filter.iou_threshold,
+                ignored_classes=ignored,
+            )
             for image_id in image_ids:
                 image = matches.get(image_id)
                 if image is None:
@@ -332,7 +427,7 @@ class PredictionService:
                             score=pred.score,
                             outcome=pred.outcome,
                             iou=pred.iou,
-                            matched_gt_id=pred.matched_gt_id
+                            matched_gt_id=pred.matched_gt_id,
                         )
                     )
                 if run_id != prediction_filter.active_run_id:
@@ -342,7 +437,7 @@ class PredictionService:
                         gt,
                         image.preds,
                         score_threshold=prediction_filter.score_threshold,
-                        iou_threshold=prediction_filter.iou_threshold
+                        iou_threshold=prediction_filter.iou_threshold,
                     )
                     gt_matches.append(
                         GtMatchRecord(
@@ -355,8 +450,8 @@ class PredictionService:
                                 gt,
                                 image.preds,
                                 iou_threshold=prediction_filter.iou_threshold,
-                                score_threshold=prediction_filter.score_threshold
-                            )
+                                score_threshold=prediction_filter.score_threshold,
+                            ),
                         )
                     )
         boxes = [box for box in boxes if box.image_id in wanted]
@@ -369,16 +464,13 @@ class PredictionService:
         candidate_ids: list[int],
         *,
         outcomes: set[str],
-        max_crops: int
+        max_crops: int,
     ):
         restricted = self.filter_image_ids(dataset_id, candidate_ids, prediction_filter)
         image_ids = restricted if restricted is not None else candidate_ids
         ignored = set(prediction_filter.ignored_classes)
         matches = self._matches_for(
-            dataset_id,
-            prediction_filter.active_run_id,
-            prediction_filter.iou_threshold,
-            ignored
+            dataset_id, prediction_filter.active_run_id, prediction_filter.iou_threshold, ignored
         )
         return collect_failure_targets(
             matches,
@@ -390,11 +482,13 @@ class PredictionService:
             outcomes=outcomes,
             max_crops=max_crops,
             size=_size_window(prediction_filter),
-            min_side=prediction_filter.min_side
+            min_side=prediction_filter.min_side,
         )
 
-    def _view_image_ids(self, dataset_id: str, request: PredictionSummaryRequest) -> set[int] | None:
-        if request.view is None:
+    def _view_image_ids(
+        self, dataset_id: str, request: PredictionSummaryRequest
+    ) -> set[int] | None:
+        if not _view_limits_images(request.view):
             return None
         from app.services.view_service import view_service
 
@@ -412,7 +506,7 @@ class PredictionService:
                 classes=classes,
                 max_side=prediction_filter.max_side,
                 size=_size_window(prediction_filter),
-                min_side=prediction_filter.min_side
+                min_side=prediction_filter.min_side,
             )
             for image_id, image in matches.items()
         }
@@ -422,33 +516,65 @@ class PredictionService:
         dataset_id: str,
         run_id: str,
         iou_threshold: float,
-        ignored: set[str]
+        ignored: set[str],
+        tracker: LoadProgress | None = None,
     ) -> dict[int, ImageEval]:
         key = (dataset_id, run_id, round(float(iou_threshold), 4), tuple(sorted(ignored)))
         with self._lock:
             cached = self._matches.get(key)
         if cached is not None:
+            if tracker is not None:
+                gt_count = sum(len(image.gts) for image in cached.values())
+                pred_count = sum(len(image.preds) for image in cached.values())
+                tracker.update("load_gt", gt_count, gt_count)
+                tracker.update("load_detections", pred_count, pred_count)
+                tracker.update("match", gt_count + pred_count, gt_count + pred_count)
             return cached
+        if tracker is not None:
+            tracker.start("load_gt")
+        ground_truth = self._ground_truth_boxes(dataset_id)
+        if tracker is not None:
+            tracker.update("load_gt", len(ground_truth), len(ground_truth))
+            tracker.start("load_detections")
+        predictions = self._prediction_boxes(dataset_id, run_id)
+        if tracker is not None:
+            tracker.update("load_detections", len(predictions), len(predictions))
+
+        def on_match(done: int, total: int) -> None:
+            if tracker is not None:
+                tracker.update("match", done, total)
+
         matched = match_predictions(
-            self._ground_truth_boxes(dataset_id),
-            self._prediction_boxes(dataset_id, run_id),
+            ground_truth,
+            predictions,
             iou_threshold=iou_threshold,
-            ignored_classes=ignored
+            ignored_classes=ignored,
+            on_progress=on_match if tracker is not None else None,
         )
         with self._lock:
             self._matches[key] = matched
         return matched
 
-    def _ap_for(self, dataset_id: str, run_id: str, ignored: set[str]):
+    def _ap_for(
+        self,
+        dataset_id: str,
+        run_id: str,
+        ignored: set[str],
+        on_progress: Callable[[int, int], None] | None = None,
+    ):
         key = (dataset_id, run_id, tuple(sorted(ignored)))
         with self._lock:
             cached = self._ap.get(key)
         if cached is not None:
+            if on_progress is not None:
+                count = len(cached)
+                on_progress(count, count)
             return cached
         scores = class_average_precision(
             self._ground_truth_boxes(dataset_id),
             self._prediction_boxes(dataset_id, run_id),
-            ignored_classes=ignored
+            ignored_classes=ignored,
+            on_progress=on_progress,
         )
         with self._lock:
             self._ap[key] = scores
@@ -468,7 +594,7 @@ class PredictionService:
                 class_id=row[2],
                 class_name=row[3],
                 bbox=(row[4], row[5], row[6], row[7]),
-                score=row[8]
+                score=row[8],
             )
             for row in rows
         ]
@@ -489,7 +615,7 @@ class PredictionService:
                 class_id=ann.class_id,
                 class_name=ann.class_name,
                 bbox=ann.bbox_xywh,
-                score=1.0
+                score=1.0,
             )
             for ann in bundle.annotations
         ]
@@ -543,7 +669,7 @@ def _parse_detection_file(
     path: str,
     categories: dict[int, str],
     known_image_ids: set[int],
-    report: _ProgressReport | None = None
+    report: _ProgressReport | None = None,
 ) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
     reporter = report or _ProgressReport(None)
     text = _read_text(path, reporter)
@@ -566,12 +692,7 @@ def _parse_detection_file(
         file_categories[class_id] = name
     detections = payload.get("annotations") or payload.get("detections") or []
     rows, unknown = _rows_from_detections(
-        detections,
-        file_categories,
-        known_image_ids,
-        reporter,
-        _READ_END,
-        _PARSE_END
+        detections, file_categories, known_image_ids, reporter, _READ_END, _PARSE_END
     )
     return rows, unknown
 
@@ -592,7 +713,7 @@ def _read_text(path: str, report: _ProgressReport) -> str:
                 _READ_END * read / size,
                 f"Reading file ({_format_bytes(read)} / {_format_bytes(size)})",
                 completed=read,
-                total=size
+                total=size,
             )
     try:
         return b"".join(chunks).decode("utf-8")
@@ -605,7 +726,7 @@ def _rows_from_detection_stream(
     start: int,
     categories: dict[int, str],
     known_image_ids: set[int],
-    report: _ProgressReport
+    report: _ProgressReport,
 ) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
     decoder = json.JSONDecoder()
     length = max(len(text), 1)
@@ -635,7 +756,7 @@ def _rows_from_detection_stream(
         if seen % 2000 == 0:
             report(
                 _READ_END + (_PARSE_END - _READ_END) * (index / length),
-                f"Parsing detections ({seen:,} boxes)"
+                f"Parsing detections ({seen:,} boxes)",
             )
     report(_PARSE_END, f"Parsed {seen:,} boxes", force=True)
     return rows, unknown
@@ -647,7 +768,7 @@ def _rows_from_detections(
     known_image_ids: set[int],
     report: _ProgressReport,
     start_fraction: float,
-    end_fraction: float
+    end_fraction: float,
 ) -> tuple[list[tuple[int, int, int, str, float, float, float, float, float]], int]:
     rows: list[tuple[int, int, int, str, float, float, float, float, float]] = []
     unknown = 0
@@ -662,20 +783,12 @@ def _rows_from_detections(
             rows.append(row)
         if total and (index == total or index % 2000 == 0):
             fraction = start_fraction + (end_fraction - start_fraction) * (index / total)
-            report(
-                fraction,
-                f"Reading boxes ({index:,} / {total:,})",
-                completed=index,
-                total=total
-            )
+            report(fraction, f"Reading boxes ({index:,} / {total:,})", completed=index, total=total)
     return rows, unknown
 
 
 def _detection_row(
-    item: dict,
-    index: int,
-    categories: dict[int, str],
-    known_image_ids: set[int]
+    item: dict, index: int, categories: dict[int, str], known_image_ids: set[int]
 ) -> tuple[tuple[int, int, int, str, float, float, float, float, float] | None, bool]:
     image_id = int(item["image_id"])
     if image_id not in known_image_ids:
@@ -693,7 +806,7 @@ def _detection_row(
         y,
         width,
         height,
-        score
+        score,
     ), False
 
 
@@ -710,7 +823,9 @@ _SAVE_START = 0.25
 
 
 def _selected_classes(source) -> set[str] | None:
-    names = [str(name) for name in (getattr(source, "class_names", None) or []) if str(name).strip()]
+    names = [
+        str(name) for name in (getattr(source, "class_names", None) or []) if str(name).strip()
+    ]
     single = getattr(source, "class_name", None)
     if single and single not in names:
         names.append(str(single))
@@ -724,7 +839,27 @@ def _size_window(source) -> SizeWindow | None:
         min_width=source.min_width,
         max_width=source.max_width,
         min_height=source.min_height,
-        max_height=source.max_height
+        max_height=source.max_height,
+    )
+
+
+def _view_limits_images(view: ViewSpec | None) -> bool:
+    if view is None:
+        return False
+    return bool(view.filters) or view.similarity is not None
+
+
+def _image_selection_active(prediction_filter: PredictionFilter) -> bool:
+    return any(
+        (
+            _has_size_constraint(prediction_filter),
+            prediction_filter.percentile is not None,
+            prediction_filter.false_alarms,
+            prediction_filter.compare_run_id is not None,
+            prediction_filter.score_bin is not None,
+            bool(prediction_filter.confusion_gt and prediction_filter.confusion_pred),
+            prediction_filter.metric == "mistakenness",
+        )
     )
 
 
@@ -754,7 +889,7 @@ class _ProgressReport:
         *,
         force: bool = False,
         completed: int | None = None,
-        total: int | None = None
+        total: int | None = None,
     ) -> None:
         if self._callback is None:
             return

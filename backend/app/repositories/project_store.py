@@ -286,6 +286,15 @@ class ProjectStore:
         self._require_dataset(dataset_id)
         return self._open(dataset_id).list_prediction_rows(dataset_id, run_id)
 
+    def list_prediction_rows_for_images(
+        self,
+        dataset_id: str,
+        run_id: str,
+        image_ids: list[int]
+    ) -> list[tuple[int, int, int, str, float, float, float, float, float]]:
+        self._require_dataset(dataset_id)
+        return self._open(dataset_id).list_prediction_rows_for_images(dataset_id, run_id, image_ids)
+
     def _open(self, dataset_id: str) -> DuckDBRepository:
         with self._lock:
             existing = self._connections.get(dataset_id)

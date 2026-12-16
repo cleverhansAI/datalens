@@ -29,9 +29,7 @@ def load_prediction_run(dataset_id: str, request: PredictionLoadRequest):
 def load_prediction_run_async(dataset_id: str, request: PredictionLoadRequest):
     return task_service.create_task(
         lambda progress_callback: prediction_service.load(
-            dataset_id,
-            request,
-            progress_callback=progress_callback
+            dataset_id, request, progress_callback=progress_callback
         ).model_dump(mode="json")
     )
 
@@ -42,6 +40,17 @@ def prediction_summary(dataset_id: str, request: PredictionSummaryRequest):
         return prediction_service.summary(dataset_id, request)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{dataset_id}/predictions/summary/async")
+def prediction_summary_async(dataset_id: str, request: PredictionSummaryRequest):
+    return task_service.create_task(
+        lambda progress_callback: prediction_service.summary(
+            dataset_id,
+            request,
+            progress_callback=progress_callback,
+        ).model_dump(mode="json")
+    )
 
 
 @router.delete("/{dataset_id}/predictions/{run_id}")

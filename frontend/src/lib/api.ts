@@ -437,6 +437,28 @@ export const api = {
     }),
   deletePredictionRun: (datasetId: string, runId: string) =>
     request<{ ok: boolean }>(`/datasets/${datasetId}/predictions/${runId}`, { method: "DELETE" }),
+  predictionSummaryAsync: (
+    datasetId: string,
+    payload: {
+      run_ids: string[];
+      score_threshold: number;
+      iou_threshold: number;
+      ignored_classes: string[];
+      class_name: string | null;
+      class_names?: string[];
+      min_width?: number | null;
+      max_width?: number | null;
+      min_height?: number | null;
+      max_height?: number | null;
+      view?: ViewSpec | null;
+    },
+    signal?: AbortSignal
+  ) =>
+    request<TaskStatus>(`/datasets/${datasetId}/predictions/summary/async`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal
+    }),
   predictionSummary: (
     datasetId: string,
     payload: {

@@ -18,7 +18,13 @@ const PRIOR_ITEMS_PER_SECOND: Record<string, number> = {
   measure: 20,
   write_images: 3000,
   write_annotations: 1000,
-  saved: 2
+  saved: 2,
+  load_gt: 150000,
+  load_detections: 80000,
+  match: 4000,
+  ap: 4000,
+  summarize: 1,
+  view: 1
 };
 
 export function recordStepSample(previous: StepSample[], completed: number, now: number): StepSample[] {

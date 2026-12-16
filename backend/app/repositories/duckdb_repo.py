@@ -30,6 +30,20 @@ class DatasetBundle:
     annotations: list[AnnotationRecord] = field(default_factory=list)
 
 
+def _prediction_row(row) -> tuple[int, int, int, str, float, float, float, float, float]:
+    return (
+        int(row[0]),
+        int(row[1]),
+        int(row[2]),
+        str(row[3]),
+        float(row[4]),
+        float(row[5]),
+        float(row[6]),
+        float(row[7]),
+        float(row[8]),
+    )
+
+
 class DuckDBRepository:
     _insert_batch_size = 10000
 
@@ -163,6 +177,12 @@ class DuckDBRepository:
                     bbox_h DOUBLE NOT NULL,
                     score DOUBLE NOT NULL
                 );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS predictions_by_image
+                ON predictions (dataset_id, run_id, image_id)
                 """
             )
             self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS blur DOUBLE")
@@ -898,20 +918,29 @@ class DuckDBRepository:
                 """,
                 [dataset_id, run_id],
             ).fetchall()
-        return [
-            (
-                int(row[0]),
-                int(row[1]),
-                int(row[2]),
-                str(row[3]),
-                float(row[4]),
-                float(row[5]),
-                float(row[6]),
-                float(row[7]),
-                float(row[8]),
-            )
-            for row in rows
-        ]
+        return [_prediction_row(row) for row in rows]
+
+    def list_prediction_rows_for_images(
+        self,
+        dataset_id: str,
+        run_id: str,
+        image_ids: list[int]
+    ) -> list[tuple[int, int, int, str, float, float, float, float, float]]:
+        if not image_ids:
+            return []
+        placeholders = ", ".join("?" for _ in image_ids)
+        with self._lock:
+            self.get_prediction_run(dataset_id, run_id)
+            rows = self._conn.execute(
+                f"""
+                SELECT id, image_id, class_id, class_name, bbox_x, bbox_y, bbox_w, bbox_h, score
+                FROM predictions
+                WHERE dataset_id = ? AND run_id = ? AND image_id IN ({placeholders})
+                ORDER BY id
+                """,
+                [dataset_id, run_id, *image_ids],
+            ).fetchall()
+        return [_prediction_row(row) for row in rows]
 
     def image_file_paths(self, dataset_id: str) -> dict[int, str]:
         with self._lock:

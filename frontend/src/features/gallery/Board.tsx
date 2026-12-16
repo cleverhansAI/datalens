@@ -29,11 +29,9 @@ const INITIAL_RENDER_COUNT: Record<GalleryDensity, number> = {
   compact: 120,
   comfortable: 60
 };
-const FIELD_GROUP_SECTIONS: { kind: NonNullable<ViewResult["groups"][number]["kind"]>; label: string }[] = [
-  { kind: "directory", label: "Directories" },
-  { kind: "class", label: "Classes" },
-  { kind: "image_size", label: "Image sizes" }
-];
+const INLINE_GROUP_LIMIT = 8;
+
+type FieldItem = { key: string; count: number };
 
 function ImageFieldGroups({ view }: { view: ViewResult }) {
   const hasKinds = view.groups.some((group) => group.kind);
@@ -42,50 +40,121 @@ function ImageFieldGroups({ view }: { view: ViewResult }) {
       return null;
     }
     return (
-      <div className="mt-1 flex flex-wrap gap-1 text-xs">
-        {view.groups.map((group) => (
-          <span
-            key={group.key}
-            className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-200"
-          >
-            {group.key} - {group.count}
-          </span>
-        ))}
+      <div className="mt-1">
+        <FieldGroupSection
+          label="Groups"
+          items={view.groups.map((group) => ({ key: group.key, count: group.count }))}
+        />
       </div>
     );
   }
-  const classTotal = Object.keys(view.class_distribution ?? {}).length;
-  const shownClasses = view.groups.filter((group) => group.kind === "class").length;
-  const hiddenClasses = Math.max(0, classTotal - shownClasses);
+  const directories = view.groups
+    .filter((group) => group.kind === "directory")
+    .map((group) => ({ key: group.key, count: group.count }));
+  const sizes = view.groups
+    .filter((group) => group.kind === "image_size")
+    .map((group) => ({ key: group.key, count: group.count }));
   return (
     <div className="mt-1 space-y-1">
-      {FIELD_GROUP_SECTIONS.map((section) => {
-        const items = view.groups.filter((group) => group.kind === section.kind);
-        if (items.length === 0) {
-          return null;
-        }
-        return (
-          <div key={section.kind} className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-x-2 text-xs">
-            <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">{section.label}</span>
-            <div className="flex flex-wrap gap-1">
-              {items.map((group) => (
-                <span
-                  key={`${section.kind}:${group.key}`}
-                  className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-200"
-                >
-                  {group.key} - {group.count}
-                </span>
-              ))}
-              {section.kind === "class" && hiddenClasses > 0 ? (
-                <span className="rounded-full border border-slate-700 bg-slate-900/80 px-2 py-0.5 text-slate-400">
-                  +{hiddenClasses} more
-                </span>
-              ) : null}
-            </div>
-          </div>
-        );
-      })}
+      <FieldGroupSection label="Directories" items={directories} />
+      <FieldGroupSection label="Classes" items={classFieldItems(view)} />
+      <FieldGroupSection label="Image sizes" items={sizes} />
     </div>
+  );
+}
+
+function classFieldItems(view: ViewResult): FieldItem[] {
+  const distribution = Object.entries(view.class_distribution ?? {});
+  if (distribution.length > 0) {
+    return distribution
+      .map(([key, count]) => ({ key, count }))
+      .sort((left, right) => right.count - left.count || left.key.localeCompare(right.key));
+  }
+  return view.groups
+    .filter((group) => group.kind === "class")
+    .map((group) => ({ key: group.key, count: group.count }));
+}
+
+function FieldGroupSection({ label, items }: { label: string; items: FieldItem[] }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const listSignature = `${items.length}:${items[0]?.key ?? ""}:${items[items.length - 1]?.key ?? ""}`;
+  useEffect(() => {
+    setQuery("");
+  }, [listSignature]);
+  if (items.length === 0) {
+    return null;
+  }
+  if (items.length <= INLINE_GROUP_LIMIT) {
+    return (
+      <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-x-2 text-xs">
+        <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">{label}</span>
+        <div className="flex flex-wrap gap-1">
+          {items.map((item) => (
+            <GroupChip key={item.key} item={item} />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const ordered = [...items].sort((left, right) => right.count - left.count || left.key.localeCompare(right.key));
+  const needle = query.trim().toLowerCase();
+  const visible = needle ? ordered.filter((item) => item.key.toLowerCase().includes(needle)) : ordered;
+  return (
+    <div className="text-xs">
+      <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-x-2">
+        <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">{label}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="font-medium tabular-nums text-slate-200">{items.length.toLocaleString()}</span>
+          <button
+            type="button"
+            className="rounded-full border border-slate-700 bg-slate-900/80 px-2 py-0.5 text-slate-300 hover:border-slate-600 hover:text-slate-100"
+            aria-expanded={open}
+            aria-label={`${open ? "Hide" : "Show"} ${label.toLowerCase()}`}
+            onClick={() => setOpen((current) => !current)}
+          >
+            {open ? "Hide" : "Show"}
+          </button>
+        </div>
+      </div>
+      {open ? (
+        <div className="mt-1 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-2">
+          <span />
+          <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={`Filter ${label.toLowerCase()}`}
+              aria-label={`Filter ${label.toLowerCase()}`}
+              className="mb-2 w-full rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-500/40"
+            />
+            <ul className="max-h-40 space-y-1 overflow-y-auto pr-1">
+              {visible.length === 0 ? (
+                <li className="px-1 py-1 text-slate-500">No matches</li>
+              ) : (
+                visible.map((item) => (
+                  <li key={item.key} className="flex items-baseline justify-between gap-3 px-1">
+                    <span className="min-w-0 truncate text-slate-200" title={item.key}>
+                      {item.key}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-slate-400">{item.count.toLocaleString()}</span>
+                  </li>
+                ))
+              )}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function GroupChip({ item }: { item: FieldItem }) {
+  return (
+    <span className="rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2 py-0.5 font-medium text-cyan-200">
+      {item.key} - {item.count.toLocaleString()}
+    </span>
   );
 }
 

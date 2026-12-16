@@ -206,7 +206,8 @@ class ViewService:
             predictions, gt_matches = prediction_service.overlays_for_images(
                 dataset_id,
                 [image.id for image in page_images],
-                prediction_filter
+                prediction_filter,
+                page_annotations
             )
         return ViewResult(
             total=resolved_view.total,

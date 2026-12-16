@@ -1,12 +1,13 @@
 "use client";
 
+import { useState, type ReactNode } from "react";
 import ReactECharts from "echarts-for-react";
-import type { ReactNode } from "react";
 
 import type { PredictionSummary } from "@/lib/api";
 
 const CHART_TEXT = "#94a3b8";
 const CHART_LINE = "#334155";
+const CLASS_TABLE_LIMIT = 20;
 
 export function PredictionCharts({
   summary,
@@ -32,11 +33,21 @@ export function PredictionCharts({
   selectedSizeLabel: string | null;
 }) {
   const active = summary.runs.find((run) => run.run_id === activeRunId) ?? summary.runs[0];
+  const [classesExpanded, setClassesExpanded] = useState(false);
   if (!active) {
     return null;
   }
   const colorFor = (runId: string, index: number) => colors[runId] ?? ["#f59e0b", "#a855f7", "#4ade80"][index % 3];
   const selectedClasses = new Set(summary.class_names ?? []);
+  const classRows = [...active.per_class].sort(
+    (left, right) =>
+      right.tp + right.fn - (left.tp + left.fn) ||
+      right.fp - left.fp ||
+      left.class_name.localeCompare(right.class_name)
+  );
+  const visibleClassRows = classesExpanded
+    ? classRows
+    : classRows.filter((row, index) => index < CLASS_TABLE_LIMIT || selectedClasses.has(row.class_name));
 
   return (
     <section className="card space-y-4 p-4">
@@ -78,7 +89,7 @@ export function PredictionCharts({
             </tr>
           </thead>
           <tbody>
-            {active.per_class.map((row) => (
+            {visibleClassRows.map((row) => (
               <tr
                 key={row.class_name}
                 className={`border-t border-slate-800 ${
@@ -102,6 +113,11 @@ export function PredictionCharts({
           </tbody>
         </table>
       </div>
+      <ClassTableToggle
+        total={classRows.length}
+        expanded={classesExpanded}
+        onToggle={() => setClassesExpanded((current) => !current)}
+      />
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartCard title={chartTitle(summary, "precision-recall")}>
           <ReactECharts
@@ -165,6 +181,31 @@ export function PredictionCharts({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function ClassTableToggle({
+  total,
+  expanded,
+  onToggle
+}: {
+  total: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const hidden = total - CLASS_TABLE_LIMIT;
+  if (hidden <= 0) {
+    return null;
+  }
+  return (
+    <button
+      type="button"
+      className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400 hover:border-slate-600 hover:text-slate-200"
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
+      {expanded ? `Show first ${CLASS_TABLE_LIMIT}` : `Show ${hidden.toLocaleString()} more`}
+    </button>
   );
 }
 

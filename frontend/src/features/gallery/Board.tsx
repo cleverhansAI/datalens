@@ -1,8 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent
+} from "react";
 import { CloseButton } from "@/components/CloseButton";
 import { api, type GtMatch, type PredictionBox, type ViewResult } from "@/lib/api";
+import { layoutJustifiedRows } from "@/features/gallery/justifiedRows";
 
 type Props = {
   view: ViewResult | null;
@@ -356,52 +364,49 @@ export function Board({
         </div>
         <ImageFieldGroups view={view} />
       </div>
-      <div
-        className={
-          density === "compact"
-            ? "grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6"
-            : "grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
-        }
-      >
-        {unit === "object"
-          ? visibleAnnotations.map((annotation) => {
-              const image = imagesById.get(annotation.image_id);
-              if (!image) {
-                return null;
-              }
-              return (
-                <div key={annotation.id} className="card overflow-hidden p-1.5">
-                  <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
-                    <img
-                      src={api.imageUrl(image.file_path, annotation.bbox_xywh)}
-                      alt={annotation.class_name}
-                      className="aspect-square w-full rounded-xl object-cover"
-                    />
-                    <p className="mt-2 truncate text-xs text-slate-300">{annotation.class_name}</p>
-                  </button>
-                </div>
-              );
-            })
-          : visibleImages.map((img) => (
-          <div key={img.id} className="card overflow-hidden p-1.5">
-            <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(img.id)}>
-              <AnnotatedImagePreview
-                image={img}
-                annotations={annotationsByImage.get(img.id) ?? []}
-                predictions={predictionsByImage.get(img.id) ?? []}
-                gtMatches={gtMatchesById}
-                density={density}
-                showGroundTruth={showGroundTruth}
-                showPredictions={showPredictions}
-                colorByError={colorByError}
-                showScores={showScores}
-                activeRunId={activeRunId}
-                runColors={runColors}
-              />
-            </button>
-          </div>
-        ))}
-      </div>
+      {unit === "object" ? (
+        <div
+          className={
+            density === "compact"
+              ? "grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6"
+              : "grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+          }
+        >
+          {visibleAnnotations.map((annotation) => {
+            const image = imagesById.get(annotation.image_id);
+            if (!image) {
+              return null;
+            }
+            return (
+              <div key={annotation.id} className="card overflow-hidden p-1.5">
+                <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
+                  <img
+                    src={api.imageUrl(image.file_path, annotation.bbox_xywh)}
+                    alt={annotation.class_name}
+                    className="aspect-square w-full rounded-xl object-cover"
+                  />
+                  <p className="mt-2 truncate text-xs text-slate-300">{annotation.class_name}</p>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <JustifiedImageGallery
+          images={visibleImages}
+          density={density}
+          annotationsByImage={annotationsByImage}
+          predictionsByImage={predictionsByImage}
+          gtMatches={gtMatchesById}
+          showGroundTruth={showGroundTruth}
+          showPredictions={showPredictions}
+          colorByError={colorByError}
+          showScores={showScores}
+          activeRunId={activeRunId}
+          runColors={runColors}
+          onSelect={setSelectedImageId}
+        />
+      )}
       {hasMoreImages ? (
         <div ref={sentinelRef} className="flex min-h-10 items-center justify-center py-2 text-sm text-slate-500">
           {loadingMore ? "Loading more images..." : null}
@@ -448,6 +453,112 @@ function nearestScrollParent(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
+const ROW_TARGET_HEIGHT: Record<GalleryDensity, number> = {
+  compact: 180,
+  comfortable: 260
+};
+const ROW_GAP: Record<GalleryDensity, number> = {
+  compact: 6,
+  comfortable: 8
+};
+
+function imageAspect(image: ViewImage): number {
+  if (image.width > 0 && image.height > 0) {
+    return image.width / image.height;
+  }
+  return image.aspect_ratio > 0 ? image.aspect_ratio : 1;
+}
+
+function JustifiedImageGallery({
+  images,
+  density,
+  annotationsByImage,
+  predictionsByImage,
+  gtMatches,
+  showGroundTruth,
+  showPredictions,
+  colorByError,
+  showScores,
+  activeRunId,
+  runColors,
+  onSelect
+}: {
+  images: ViewImage[];
+  density: GalleryDensity;
+  annotationsByImage: Map<number, ViewAnnotation[]>;
+  predictionsByImage: Map<number, PredictionBox[]>;
+  gtMatches: Map<number, GtMatch>;
+  showGroundTruth: boolean;
+  showPredictions: boolean;
+  colorByError: boolean;
+  showScores: boolean;
+  activeRunId: string;
+  runColors: Record<string, string>;
+  onSelect: (imageId: number) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) {
+      return;
+    }
+    const update = (next: number) => {
+      setWidth((current) => (Math.abs(current - next) < 0.5 ? current : next));
+    };
+    update(node.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      update(entries[0]?.contentRect.width ?? node.clientWidth);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const gap = ROW_GAP[density];
+  const targetHeight = ROW_TARGET_HEIGHT[density];
+  const aspects = useMemo(() => images.map((image) => imageAspect(image)), [images]);
+  const rows = useMemo(
+    () => layoutJustifiedRows(aspects, width, targetHeight, gap),
+    [aspects, gap, targetHeight, width]
+  );
+  return (
+    <div ref={containerRef} data-gallery="images" className="flex flex-col" style={{ gap }}>
+      {rows.map((row) => {
+        const first = images[row.tiles[0].index];
+        return (
+          <div key={first.id} className="flex" style={{ gap, height: row.height }}>
+            {row.tiles.map((tile) => {
+              const image = images[tile.index];
+              return (
+                <button
+                  key={image.id}
+                  type="button"
+                  className="relative block shrink-0 overflow-hidden rounded-xl bg-slate-950 text-left outline outline-1 outline-slate-800 transition hover:outline-cyan-500/50"
+                  style={{ width: tile.width, height: row.height }}
+                  onClick={() => onSelect(image.id)}
+                >
+                  <AnnotatedImagePreview
+                    image={image}
+                    annotations={annotationsByImage.get(image.id) ?? []}
+                    predictions={predictionsByImage.get(image.id) ?? []}
+                    gtMatches={gtMatches}
+                    density={density}
+                    showGroundTruth={showGroundTruth}
+                    showPredictions={showPredictions}
+                    colorByError={colorByError}
+                    showScores={showScores}
+                    activeRunId={activeRunId}
+                    runColors={runColors}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function AnnotatedImagePreview({
   image,
   annotations,
@@ -476,19 +587,14 @@ function AnnotatedImagePreview({
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
 
   return (
-    <div
-      className={`relative overflow-hidden rounded-xl border border-slate-800 bg-slate-950 transition hover:border-cyan-500/50 ${
-        density === "compact" ? "min-h-[180px]" : "min-h-[260px]"
-      }`}
-      style={{ aspectRatio: `${image.width} / ${image.height}` }}
-    >
+    <div className="relative h-full w-full">
       {!loadFailed ? (
         <>
           <img
             src={api.imageUrl(image.file_path)}
             alt={image.file_path}
             loading="lazy"
-            className="absolute inset-0 h-full w-full object-contain"
+            className="absolute inset-0 h-full w-full"
             onError={() => setLoadFailed(true)}
           />
           <div className="pointer-events-none absolute inset-0">

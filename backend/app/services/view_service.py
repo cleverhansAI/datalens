@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import statistics
 from collections import Counter
 
@@ -29,6 +28,7 @@ _MEDIUM_OBJECT_AREA = 96.0 * 96.0
 _OBJECT_SIZE_BUCKETS = ("small", "medium", "large")
 _HEATMAP_COLUMNS = 20
 _HEATMAP_ROWS = 12
+_OBJECT_COUNT_BREAKS = (0, 1, 2, 3, 4, 5, 6, 11, 21, 51, 101, 201, 501, 1001, 2001, 5001, 10001)
 
 
 def _object_size_bucket(area: float) -> str:
@@ -57,6 +57,39 @@ def _box_center_heatmap(images: list[ImageRecord], annotations: list[AnnotationR
     return BoxCenterHeatmap(columns=_HEATMAP_COLUMNS, rows=_HEATMAP_ROWS, counts=counts)
 
 
+def _count_token(value: int) -> str:
+    if value < 1000:
+        return str(value)
+    if value % 1000 == 0:
+        return f"{value // 1000}k"
+    scaled = f"{value / 1000:.1f}".rstrip("0").rstrip(".")
+    return f"{scaled}k"
+
+
+def _object_count_spans(low: int, high: int) -> list[tuple[int, int]]:
+    if high - low <= 24:
+        return [(value, value) for value in range(low, high + 1)]
+    breaks = [point for point in _OBJECT_COUNT_BREAKS if point <= high]
+    if not breaks or breaks[0] > low:
+        breaks.insert(0, low)
+    spans: list[tuple[int, int]] = []
+    for index, start in enumerate(breaks):
+        next_start = breaks[index + 1] if index + 1 < len(breaks) else high + 1
+        clipped_start = max(start, low)
+        end = min(high, next_start - 1)
+        if clipped_start <= end:
+            spans.append((clipped_start, end))
+    return spans
+
+
+def _object_count_label(start: int, end: int, *, tail: bool) -> str:
+    if start == end:
+        return str(start)
+    if tail and end >= 1000:
+        return f"{_count_token(start)}+"
+    return f"{_count_token(start)}-{_count_token(end)}"
+
+
 def _objects_per_image_summary(
     images: list[ImageRecord],
     annotations: list[AnnotationRecord]
@@ -67,18 +100,18 @@ def _objects_per_image_summary(
         return [], 0.0, 0.0
     low = min(counts)
     high = max(counts)
-    if high - low <= 24:
-        width = 1
-    else:
-        width = max(1, math.ceil((high - low + 1) / 16))
+    spans = _object_count_spans(low, high)
     bins: list[ObjectCountBin] = []
-    start = (low // width) * width
-    while start <= high:
-        end = start + width - 1
+    for index, (start, end) in enumerate(spans):
         image_count = sum(1 for count in counts if start <= count <= end)
-        label = str(start) if width == 1 else f"{start}-{end}"
-        bins.append(ObjectCountBin(label=label, min_count=start, max_count=end, image_count=image_count))
-        start = end + 1
+        bins.append(
+            ObjectCountBin(
+                label=_object_count_label(start, end, tail=index == len(spans) - 1),
+                min_count=start,
+                max_count=end,
+                image_count=image_count,
+            )
+        )
     return bins, round(statistics.fmean(counts), 2), round(float(statistics.median(counts)), 2)
 
 

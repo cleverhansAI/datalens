@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import ReactECharts from "echarts-for-react";
 import type { ObjectCountFilter, ViewResult } from "@/lib/api";
 
@@ -36,7 +36,6 @@ export function StatsPanels({
     (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
   );
   const [classesExpanded, setClassesExpanded] = useState(false);
-  const [sizesExpanded, setSizesExpanded] = useState(false);
   const visibleClassEntries = classesExpanded ? classEntries : classEntries.slice(0, CLASS_CHART_LIMIT);
   const hasClassSelection = selectedClasses.length > 0;
   const selectedClassSet = new Set(selectedClasses);
@@ -49,7 +48,8 @@ export function StatsPanels({
       total: (buckets.small ?? 0) + (buckets.medium ?? 0) + (buckets.large ?? 0)
     }))
     .sort((left, right) => right.total - left.total || left.className.localeCompare(right.className));
-  const visibleSizeEntries = sizesExpanded ? sizeEntries : sizeEntries.slice(0, CLASS_CHART_LIMIT);
+  const visibleSizeEntries = classesExpanded ? sizeEntries : sizeEntries.slice(0, CLASS_CHART_LIMIT);
+  const classChartTotal = Math.max(classEntries.length, sizeEntries.length);
   const imageMetrics = useMemo(() => {
     if (!view || view.images.length === 0) {
       return {
@@ -218,22 +218,39 @@ export function StatsPanels({
       backgroundColor: "rgba(2, 6, 23, 0.94)",
       borderColor: "rgba(56, 189, 248, 0.25)",
       textStyle: { color: "#e2e8f0" },
-      formatter: (params: { name?: string; data?: { value?: number } }) => {
-        const images = params.data?.value ?? 0;
-        return `${params.name ?? ""} objects<br/>${images} images`;
+      formatter: (params: { data?: { value?: number; min?: number; max?: number; image_count?: number } }) => {
+        const data = params.data;
+        const images = data?.image_count ?? data?.value ?? 0;
+        const min = data?.min;
+        const max = data?.max;
+        const objects =
+          min == null || max == null
+            ? ""
+            : min === max
+              ? `${min.toLocaleString()} ${min === 1 ? "object" : "objects"}`
+              : `${min.toLocaleString()}–${max.toLocaleString()} objects`;
+        return `${objects}<br/>${images.toLocaleString()} images`;
       }
     },
-    grid: { left: 56, right: 16, top: 24, bottom: 36, containLabel: true },
+    grid: {
+      left: 84,
+      right: 16,
+      top: 24,
+      bottom: objectBins.length > 10 ? 72 : 40,
+      containLabel: false
+    },
     xAxis: {
       type: "category",
       name: "Objects",
       nameLocation: "middle",
-      nameGap: 28,
+      nameGap: objectBins.length > 10 ? 54 : 28,
       nameTextStyle: { color: "#cbd5e1", fontSize: 12, fontWeight: 600 },
       data: objectBins.map((bin) => bin.label),
       axisLabel: {
         color: "#94a3b8",
-        interval: objectBins.length > 18 ? Math.ceil(objectBins.length / 12) - 1 : 0
+        fontSize: 11,
+        interval: 0,
+        rotate: objectBins.length > 10 ? 40 : 0
       },
       axisLine: { lineStyle: { color: "#334155" } }
     },
@@ -241,13 +258,14 @@ export function StatsPanels({
       type: "value",
       name: "Images",
       nameLocation: "middle",
-      nameGap: 42,
+      nameGap: 62,
       nameTextStyle: { color: "#cbd5e1", fontSize: 12, fontWeight: 600 },
       minInterval: 1,
       axisLabel: {
         color: "#cbd5e1",
         fontSize: 12,
-        formatter: (value: number) => `${Math.round(value)}`
+        margin: 10,
+        formatter: (value: number) => formatAxisCount(value)
       },
       axisLine: { show: true, lineStyle: { color: "#475569" } },
       splitLine: { lineStyle: { color: "rgba(51, 65, 85, 0.45)" } }
@@ -370,10 +388,16 @@ export function StatsPanels({
       }
     ]
   };
-  const panelClassName = embedded ? "rounded-lg border border-slate-800 bg-slate-900/60 p-2.5" : "card p-4";
+  const panelClassName = embedded
+    ? "flex min-h-0 flex-col rounded-lg border border-slate-800 bg-slate-900/60 p-2.5"
+    : "card flex min-h-0 flex-col p-4";
+  const pairPanelClassName = `${panelClassName} xl:row-span-2 xl:grid xl:grid-rows-subgrid`;
   const chartHeight = embedded ? (showImageMetrics ? 190 : 240) : 250;
-  const classChartHeight = Math.max(chartHeight, visibleClassEntries.length * 26 + 64);
-  const sizeChartHeight = Math.max(chartHeight, visibleSizeEntries.length * 26 + 64);
+  const pairedClassHeight = Math.max(
+    chartHeight,
+    visibleClassEntries.length * 26 + 64,
+    visibleSizeEntries.length * 26 + 64
+  );
 
   return (
     <div className={`grid grid-cols-1 items-start gap-2 ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
@@ -400,99 +424,140 @@ export function StatsPanels({
           </div>
         </div>
       ) : null}
-      <div className={panelClassName}>
-        <div className="mb-1.5 flex items-center justify-between gap-3">
-          <h3 className="panel-title text-sm font-semibold">Class Distribution</h3>
-          <button
-            type="button"
-            className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400"
-            onClick={onClearClassSelection}
-          >
-            {hasClassSelection ? `${selectedClasses.length} classes selected` : "All classes"}
-          </button>
-        </div>
-        <ReactECharts
-          option={option}
-          notMerge
-          style={{ height: classChartHeight }}
-          onEvents={{
-            click: (params: { name?: string }) => {
-              if (params.name) {
-                onClassToggle(params.name);
-              }
-            }
-          }}
-        />
-        <ChartClassToggle
-          total={classEntries.length}
-          expanded={classesExpanded}
-          onToggle={() => setClassesExpanded((current) => !current)}
-        />
-      </div>
-      <div className={panelClassName}>
-        <div className="mb-1.5 flex items-center justify-between gap-3">
-          <h3 className="panel-title text-sm font-semibold">Size Buckets</h3>
-          <span className="text-[11px] text-slate-500">Small &lt; 32² · Medium &lt; 96² · Large ≥ 96²</span>
-        </div>
-        <ReactECharts
-          option={sizeOption}
-          notMerge
-          style={{ height: sizeChartHeight }}
-          onEvents={{
-            click: (params: { name?: string; componentType?: string }) => {
-              if (params.componentType === "series" && params.name) {
-                onClassToggle(params.name);
-              }
-            }
-          }}
-        />
-        <ChartClassToggle
-          total={sizeEntries.length}
-          expanded={sizesExpanded}
-          onToggle={() => setSizesExpanded((current) => !current)}
-        />
-      </div>
-      <div className={panelClassName}>
-        <div className="mb-1.5 flex items-center justify-between gap-3">
-          <h3 className="panel-title text-sm font-semibold">Objects per Image</h3>
-          <div className="flex items-center gap-3">
-            <span className="text-[11px] text-slate-500">
-              Median {Math.round(view?.objects_per_image_median ?? 0)} · Mean {(view?.objects_per_image_mean ?? 0).toFixed(1)}
-            </span>
-            <button
-              type="button"
-              className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400"
-              onClick={() => onClearObjectCount?.()}
-            >
-              {objectCountLabel}
-            </button>
+      <div className="xl:col-span-2">
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2 xl:grid-rows-[auto_auto]">
+          <div className={pairPanelClassName}>
+            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-3">
+              <h3 className="panel-title text-sm font-semibold">Class Distribution</h3>
+              <button
+                type="button"
+                className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400"
+                onClick={onClearClassSelection}
+              >
+                {hasClassSelection ? `${selectedClasses.length} classes selected` : "All classes"}
+              </button>
+            </div>
+            <FillChart minHeight={pairedClassHeight}>
+              <ReactECharts
+                option={option}
+                notMerge
+                style={{ height: "100%", width: "100%" }}
+                onEvents={{
+                  click: (params: { name?: string }) => {
+                    if (params.name) {
+                      onClassToggle(params.name);
+                    }
+                  }
+                }}
+              />
+            </FillChart>
+          </div>
+          <div className={pairPanelClassName}>
+            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-3">
+              <h3 className="panel-title text-sm font-semibold">Size Buckets</h3>
+              <span className="text-[11px] text-slate-500">Small &lt; 32² · Medium &lt; 96² · Large ≥ 96²</span>
+            </div>
+            <FillChart minHeight={pairedClassHeight}>
+              <ReactECharts
+                option={sizeOption}
+                notMerge
+                style={{ height: "100%", width: "100%" }}
+                onEvents={{
+                  click: (params: { name?: string; componentType?: string }) => {
+                    if (params.componentType === "series" && params.name) {
+                      onClassToggle(params.name);
+                    }
+                  }
+                }}
+              />
+            </FillChart>
           </div>
         </div>
-        <ReactECharts
-          option={objectOption}
-          style={{ height: chartHeight }}
-          onEvents={{
-            click: (params: { data?: { min?: number; max?: number; image_count?: number } }) => {
-              const data = params.data;
-              if (!data || typeof data.min !== "number" || typeof data.max !== "number" || !data.image_count) {
-                return;
-              }
-              const next = { min: data.min, max: data.max };
-              const selected = objectCountFilter !== null && objectCountFilter.min === next.min && objectCountFilter.max === next.max;
-              onObjectCountToggle?.(selected ? null : next);
-            }
-          }}
-        />
+        {classChartTotal > CLASS_CHART_LIMIT ? (
+          <div className="mt-2 flex justify-center">
+            <ChartClassToggle
+              total={classChartTotal}
+              expanded={classesExpanded}
+              onToggle={() => setClassesExpanded((current) => !current)}
+            />
+          </div>
+        ) : null}
       </div>
-      <div className={panelClassName}>
-        <div className="mb-1.5 flex items-center justify-between gap-3">
-          <h3 className="panel-title text-sm font-semibold">Box Centers</h3>
-          <span className="text-[11px] text-slate-500">Normalized to each image</span>
+      <div className="xl:col-span-full">
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2 xl:grid-rows-[auto_auto]">
+          <div className={pairPanelClassName}>
+            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-3">
+              <h3 className="panel-title text-sm font-semibold">Objects per Image</h3>
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] text-slate-500">
+                  Median {Math.round(view?.objects_per_image_median ?? 0)} · Mean {(view?.objects_per_image_mean ?? 0).toFixed(1)}
+                </span>
+                <button
+                  type="button"
+                  className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400"
+                  onClick={() => onClearObjectCount?.()}
+                >
+                  {objectCountLabel}
+                </button>
+              </div>
+            </div>
+            <FillChart minHeight={chartHeight}>
+              <ReactECharts
+                option={objectOption}
+                style={{ height: "100%", width: "100%" }}
+                onEvents={{
+                  click: (params: { data?: { min?: number; max?: number; image_count?: number } }) => {
+                    const data = params.data;
+                    if (!data || typeof data.min !== "number" || typeof data.max !== "number" || !data.image_count) {
+                      return;
+                    }
+                    const next = { min: data.min, max: data.max };
+                    const selected = objectCountFilter !== null && objectCountFilter.min === next.min && objectCountFilter.max === next.max;
+                    onObjectCountToggle?.(selected ? null : next);
+                  }
+                }}
+              />
+            </FillChart>
+          </div>
+          <div className={pairPanelClassName}>
+            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-3">
+              <h3 className="panel-title text-sm font-semibold">Box Centers</h3>
+              <span className="text-[11px] text-slate-500">Normalized to each image</span>
+            </div>
+            <FillChart minHeight={chartHeight}>
+              <ReactECharts option={centerOption} style={{ height: "100%", width: "100%" }} />
+            </FillChart>
+          </div>
         </div>
-        <ReactECharts option={centerOption} style={{ height: chartHeight }} />
       </div>
     </div>
   );
+}
+
+function FillChart({ minHeight, children }: { minHeight: number; children: ReactNode }) {
+  return (
+    <div className="relative h-full w-full flex-1" style={{ minHeight }}>
+      <div className="absolute inset-0">{children}</div>
+    </div>
+  );
+}
+
+function formatAxisCount(value: number): string {
+  const rounded = Math.round(value);
+  const sign = rounded < 0 ? "-" : "";
+  const abs = Math.abs(rounded);
+  if (abs >= 1_000_000) {
+    return `${sign}${trimScaled(abs / 1_000_000)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}${trimScaled(abs / 1_000)}k`;
+  }
+  return `${rounded}`;
+}
+
+function trimScaled(value: number): string {
+  const digits = value >= 100 ? 0 : 1;
+  return value.toFixed(digits).replace(/\.0$/, "");
 }
 
 function ChartClassToggle({
@@ -511,7 +576,7 @@ function ChartClassToggle({
   return (
     <button
       type="button"
-      className="mt-2 rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400 hover:border-slate-600 hover:text-slate-200"
+      className="rounded-full border border-slate-700 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-slate-400 hover:border-slate-600 hover:text-slate-200"
       aria-expanded={expanded}
       onClick={onToggle}
     >

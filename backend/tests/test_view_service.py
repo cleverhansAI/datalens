@@ -497,3 +497,64 @@ def test_box_centers_follow_the_view() -> None:
     )
     assert cars.box_centers.counts[1 * 20 + 2] == 1
     assert sum(cars.box_centers.counts) == 1
+
+
+def test_objects_per_image_keeps_the_common_counts_when_a_few_images_are_crowded() -> None:
+    service = ViewService()
+    images = [
+        ImageRecord(
+            id=image_id,
+            file_path=f"/{image_id}.jpg",
+            directory_name="a",
+            width=100,
+            height=100,
+            aspect_ratio=1.0,
+        )
+        for image_id in range(1, 7)
+    ]
+    planned = {1: 0, 2: 1, 3: 3, 4: 12, 5: 40, 6: 2208}
+    annotations = []
+    annotation_id = 1
+    for image_id, count in planned.items():
+        for _ in range(count):
+            annotations.append(
+                AnnotationRecord(
+                    id=annotation_id,
+                    image_id=image_id,
+                    class_id=1,
+                    class_name="car",
+                    bbox_xywh=(0, 0, 10, 10),
+                    area=100,
+                    aspect_ratio=1.0,
+                )
+            )
+            annotation_id += 1
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=len(images),
+            annotation_count=len(annotations),
+        ),
+        images=images,
+        annotations=annotations,
+    )
+
+    result = service._build_full_view(bundle, ViewSpec())
+    by_min = {item.min_count: item for item in result.objects_per_image}
+    assert by_min[0].max_count == 0
+    assert by_min[0].image_count == 1
+    assert by_min[1].max_count == 1
+    assert by_min[1].image_count == 1
+    assert by_min[3].image_count == 1
+    assert by_min[11].max_count == 20
+    assert by_min[11].image_count == 1
+    assert by_min[21].image_count == 1
+    tail = result.objects_per_image[-1]
+    assert tail.min_count == 2001
+    assert tail.max_count == 2208
+    assert tail.image_count == 1
+    assert tail.label == "2k+"
+    assert all(item.min_count > 50 or item.max_count < 1000 for item in result.objects_per_image)

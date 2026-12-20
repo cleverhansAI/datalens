@@ -389,6 +389,7 @@ class PredictionSessionState(BaseModel):
     show_predictions: bool = True
     color_by_error: bool = False
     show_scores: bool = True
+    box_outcomes: list[str] = Field(default_factory=list)
     failure_outcomes: list[str] = Field(default_factory=lambda: ["background", "fn"])
     max_crops: int = 2000
 

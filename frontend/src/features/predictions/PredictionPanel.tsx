@@ -32,11 +32,18 @@ export type PredictionSettings = {
   showPredictions: boolean;
   colorByError: boolean;
   showScores: boolean;
+  boxOutcomes: string[];
   failureOutcomes: string[];
   maxCrops: number;
 };
 
 export const PREDICTION_RUN_COLORS = ["#f59e0b", "#a855f7", "#4ade80", "#38bdf8", "#fb7185", "#f97316"];
+
+export const BOX_OUTCOME_FILTERS = [
+  { id: "tp", label: "True Positive" },
+  { id: "fp", label: "False Positive" },
+  { id: "fn", label: "False Negative" }
+];
 
 export const FAILURE_OUTCOMES = [
   { id: "tp", label: "True positive" },
@@ -74,6 +81,7 @@ export function defaultPredictionSettings(): PredictionSettings {
     showPredictions: true,
     colorByError: false,
     showScores: true,
+    boxOutcomes: [],
     failureOutcomes: ["background", "fn"],
     maxCrops: 2000
   };
@@ -298,6 +306,26 @@ export function PredictionPanel({
         <Toggle label="Predictions" checked={settings.showPredictions} onChange={(showPredictions) => update({ showPredictions })} />
         <Toggle label="Color by error" checked={settings.colorByError} onChange={(colorByError) => update({ colorByError })} />
         <Toggle label="Scores" checked={settings.showScores} onChange={(showScores) => update({ showScores })} />
+      </div>
+      <div>
+        <p className="text-xs text-slate-400">
+          Show boxes by match. Leave all unchecked to show every ground-truth and prediction box.
+        </p>
+        <div className="mt-2 grid grid-cols-1 gap-2 text-xs text-slate-300">
+          {BOX_OUTCOME_FILTERS.map((outcome) => (
+            <Toggle
+              key={outcome.id}
+              label={outcome.label}
+              checked={settings.boxOutcomes.includes(outcome.id)}
+              onChange={() => {
+                const boxOutcomes = settings.boxOutcomes.includes(outcome.id)
+                  ? settings.boxOutcomes.filter((value) => value !== outcome.id)
+                  : [...settings.boxOutcomes, outcome.id];
+                update({ boxOutcomes });
+              }}
+            />
+          ))}
+        </div>
       </div>
       <div>
         <p className="text-xs text-slate-400">

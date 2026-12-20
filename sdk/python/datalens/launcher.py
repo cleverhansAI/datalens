@@ -23,6 +23,7 @@ from app.repositories import set_repo
 from app.repositories.project_store import ProjectStore
 
 HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
 
 
 def serve(
@@ -66,7 +67,7 @@ def serve(
                 session["predictions"] = _prediction_session(dataset.id, runs)
             write_session(workspace.data_root, session)
         remember_workspace(workspace)
-        selected_port = port if port is not None else _free_port()
+        selected_port = _choose_port(port)
         write_server_lock(workspace.data_root, os.getpid(), HOST, selected_port)
         _run_until_stopped(
             workspace_data=workspace.data_root,
@@ -287,6 +288,31 @@ def _is_healthy(url: str) -> bool:
             return 200 <= response.status < 300
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
+
+
+def _choose_port(requested: int | None) -> int:
+    if requested is not None:
+        if not _port_available(requested):
+            raise SystemExit(f"Port {requested} is already in use.")
+        return requested
+    if _port_available(DEFAULT_PORT):
+        return DEFAULT_PORT
+    fallback = _free_port()
+    print(
+        f"Port {DEFAULT_PORT} is in use, starting on {fallback} instead.",
+        flush=True
+    )
+    return fallback
+
+
+def _port_available(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((HOST, port))
+        except OSError:
+            return False
+    return True
 
 
 def _free_port() -> int:

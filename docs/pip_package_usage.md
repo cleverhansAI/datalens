@@ -23,7 +23,7 @@ datalens
 datalens open /data/annotations.json --images /data/images --name my-dataset
 ```
 
-`datalens` starts the local API and web UI together. It stores the dataset index in the project's `.datalens/` directory and closes that database when you stop the app.
+`datalens` starts the local API and web UI together at `http://127.0.0.1:8000`. If that port is taken, it uses a free port instead. It stores the dataset index in the project's `.datalens/` directory and closes that database when you stop the app.
 
 - Python API:
 

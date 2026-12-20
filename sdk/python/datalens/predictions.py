@@ -35,6 +35,7 @@ def default_prediction_session(dataset_id: str, runs: list[dict[str, Any]]) -> d
         "show_predictions": True,
         "color_by_error": False,
         "show_scores": True,
+        "box_outcomes": [],
         "failure_outcomes": ["background", "fn"],
         "max_crops": 2000
     }

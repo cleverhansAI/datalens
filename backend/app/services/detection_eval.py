@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -224,6 +225,8 @@ def match_predictions(
         done += len(gt) + len(preds)
         if on_progress is not None and (index + 1 == len(ordered) or index % stride == 0):
             on_progress(done, total)
+        if index % 24 == 0:
+            time.sleep(0)
     return matched
 
 
@@ -308,6 +311,7 @@ def class_average_precision(
                 done, count, origin, weight
             ),
         )
+        time.sleep(0)
         cursor += weight
         ap_values = []
         for iou_threshold in AP_IOU_THRESHOLDS:

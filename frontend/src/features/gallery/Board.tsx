@@ -10,6 +10,7 @@ import {
 } from "react";
 import { CloseButton } from "@/components/CloseButton";
 import { api, type GtMatch, type PredictionBox, type ViewResult } from "@/lib/api";
+import { acquireImageSlot } from "@/features/gallery/imageQueue";
 import { layoutJustifiedRows } from "@/features/gallery/justifiedRows";
 
 type Props = {
@@ -23,6 +24,7 @@ type Props = {
   showPredictions?: boolean;
   colorByError?: boolean;
   showScores?: boolean;
+  boxOutcomes?: string[];
   activeRunId?: string;
   runColors?: Record<string, string>;
   onSimilar?: (imageId: number) => void;
@@ -34,10 +36,16 @@ type Props = {
 type ViewImage = ViewResult["images"][number];
 type ViewAnnotation = ViewResult["annotations"][number];
 export type GalleryDensity = "compact" | "comfortable";
+const EMPTY_BOX_OUTCOMES: string[] = [];
 const INITIAL_RENDER_COUNT: Record<GalleryDensity, number> = {
   compact: 120,
   comfortable: 60
 };
+const GALLERY_THUMB_WIDTH: Record<GalleryDensity, number> = {
+  compact: 360,
+  comfortable: 520
+};
+const EAGER_GALLERY_COUNT = 18;
 const INLINE_GROUP_LIMIT = 8;
 
 type FieldItem = { key: string; count: number };
@@ -178,6 +186,7 @@ export function Board({
   showPredictions = true,
   colorByError = false,
   showScores = true,
+  boxOutcomes = EMPTY_BOX_OUTCOMES,
   activeRunId = "",
   runColors = {},
   onSimilar,
@@ -238,6 +247,34 @@ export function Board({
     return map;
   }, [view]);
 
+  const visibleAnnotationsByImage = useMemo(() => {
+    if (boxOutcomes.length === 0) {
+      return annotationsByImage;
+    }
+    const map = new Map<number, ViewAnnotation[]>();
+    for (const [imageId, annotations] of annotationsByImage) {
+      map.set(
+        imageId,
+        annotations.filter((annotation) => groundTruthVisible(gtMatchesById.get(annotation.id), boxOutcomes))
+      );
+    }
+    return map;
+  }, [annotationsByImage, boxOutcomes, gtMatchesById]);
+
+  const visiblePredictionsByImage = useMemo(() => {
+    if (boxOutcomes.length === 0) {
+      return predictionsByImage;
+    }
+    const map = new Map<number, PredictionBox[]>();
+    for (const [imageId, predictions] of predictionsByImage) {
+      map.set(
+        imageId,
+        predictions.filter((box) => predictionVisible(box, boxOutcomes))
+      );
+    }
+    return map;
+  }, [boxOutcomes, predictionsByImage]);
+
   const selectedImage = useMemo(
     () => imagesById.get(selectedImageId ?? -1) ?? null,
     [imagesById, selectedImageId]
@@ -248,18 +285,24 @@ export function Board({
   );
 
   const selectedAnnotations = useMemo(
-    () => (selectedImage ? (view?.annotations ?? []).filter((annotation) => annotation.image_id === selectedImage.id) : []),
-    [selectedImage, view?.annotations]
+    () => (selectedImage ? visibleAnnotationsByImage.get(selectedImage.id) ?? [] : []),
+    [selectedImage, visibleAnnotationsByImage]
   );
   const selectedPredictions = useMemo(
-    () => (selectedImage ? predictionsByImage.get(selectedImage.id) ?? [] : []),
-    [predictionsByImage, selectedImage]
+    () => (selectedImage ? visiblePredictionsByImage.get(selectedImage.id) ?? [] : []),
+    [selectedImage, visiblePredictionsByImage]
   );
   const hasPreviousImage = selectedImageIndex > 0;
   const hasNextImage = selectedImageIndex >= 0 && selectedImageIndex < visibleImages.length - 1;
   const loadedCount = unit === "object" ? (view?.annotations.length ?? 0) : (view?.images.length ?? 0);
   const totalCount = unit === "object" ? (view?.total_annotations ?? 0) : (view?.total ?? 0);
-  const visibleCount = unit === "object" ? visibleAnnotations.length : visibleImages.length;
+  const objectAnnotations = useMemo(() => {
+    if (boxOutcomes.length === 0) {
+      return visibleAnnotations;
+    }
+    return visibleAnnotations.filter((annotation) => groundTruthVisible(gtMatchesById.get(annotation.id), boxOutcomes));
+  }, [boxOutcomes, gtMatchesById, visibleAnnotations]);
+  const visibleCount = unit === "object" ? objectAnnotations.length : visibleImages.length;
   const hasBufferedImages = view ? visibleCount < loadedCount : false;
   const hasRemoteImages = view ? loadedCount < totalCount : false;
   const hasMoreImages = hasBufferedImages || (hasRemoteImages && Boolean(onLoadMore));
@@ -377,7 +420,7 @@ export function Board({
               : "grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
           }
         >
-          {visibleAnnotations.map((annotation) => {
+          {objectAnnotations.map((annotation) => {
             const image = imagesById.get(annotation.image_id);
             if (!image) {
               return null;
@@ -385,11 +428,13 @@ export function Board({
             return (
               <div key={annotation.id} className="card overflow-hidden p-1.5">
                 <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
-                  <img
-                    src={api.imageUrl(image.file_path, annotation.bbox_xywh, 480)}
-                    alt={annotation.class_name}
-                    className="aspect-square w-full rounded-xl object-cover"
-                  />
+                  <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-800">
+                    <GalleryThumb
+                      src={api.imageUrl(image.file_path, annotation.bbox_xywh, 480)}
+                      alt={annotation.class_name}
+                      className="aspect-square w-full rounded-xl object-cover"
+                    />
+                  </div>
                   <p className="mt-2 truncate text-xs text-slate-300">{annotation.class_name}</p>
                 </button>
               </div>
@@ -400,8 +445,8 @@ export function Board({
         <JustifiedImageGallery
           images={visibleImages}
           density={density}
-          annotationsByImage={annotationsByImage}
-          predictionsByImage={predictionsByImage}
+          annotationsByImage={visibleAnnotationsByImage}
+          predictionsByImage={visiblePredictionsByImage}
           gtMatches={gtMatchesById}
           showGroundTruth={showGroundTruth}
           showPredictions={showPredictions}
@@ -431,6 +476,9 @@ export function Board({
           runColors={runColors}
           imageIndex={selectedImageIndex}
           imageCount={visibleImages.length}
+          previousImage={hasPreviousImage ? visibleImages[selectedImageIndex - 1] : null}
+          nextImage={hasNextImage ? visibleImages[selectedImageIndex + 1] : null}
+          previewWidth={GALLERY_THUMB_WIDTH[density]}
           hasPreviousImage={hasPreviousImage}
           hasNextImage={hasNextImage}
           onPrevious={showPreviousImage}
@@ -502,6 +550,7 @@ function JustifiedImageGallery({
   onSelect: (imageId: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const thumbWidth = GALLERY_THUMB_WIDTH[density];
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const node = containerRef.current;
@@ -547,6 +596,8 @@ function JustifiedImageGallery({
                     predictions={predictionsByImage.get(image.id) ?? []}
                     gtMatches={gtMatches}
                     density={density}
+                    thumbWidth={thumbWidth}
+                    eager={tile.index < EAGER_GALLERY_COUNT}
                     showGroundTruth={showGroundTruth}
                     showPredictions={showPredictions}
                     colorByError={colorByError}
@@ -564,12 +615,114 @@ function JustifiedImageGallery({
   );
 }
 
+function GalleryThumb({
+  src,
+  alt,
+  className,
+  eager = false,
+  priority = 0,
+  onLoad,
+  onError
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  eager?: boolean;
+  priority?: number;
+  onLoad?: () => void;
+  onError?: () => void;
+}) {
+  const holderRef = useRef<HTMLDivElement>(null);
+  const releaseRef = useRef<(() => void) | null>(null);
+  const [inView, setInView] = useState(eager);
+  const [activeSrc, setActiveSrc] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+    setActiveSrc(null);
+    setInView(eager);
+  }, [eager, src]);
+
+  useEffect(() => {
+    if (eager) {
+      setInView(true);
+      return;
+    }
+    const node = holderRef.current;
+    if (!node) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { root: nearestScrollParent(node), rootMargin: "320px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [eager, src]);
+
+  useEffect(() => {
+    if (!inView) {
+      return;
+    }
+    let cancelled = false;
+    void acquireImageSlot(priority).then((release) => {
+      if (cancelled) {
+        release();
+        return;
+      }
+      releaseRef.current = release;
+      setActiveSrc(src);
+    });
+    return () => {
+      cancelled = true;
+      releaseRef.current?.();
+      releaseRef.current = null;
+    };
+  }, [inView, priority, src]);
+
+  function finish() {
+    releaseRef.current?.();
+    releaseRef.current = null;
+  }
+
+  return (
+    <div ref={holderRef} className="relative h-full w-full">
+      {!loaded ? <div className="absolute inset-0 animate-pulse bg-slate-800" /> : null}
+      {activeSrc ? (
+        <img
+          src={activeSrc}
+          alt={alt}
+          decoding="async"
+          className={`${className ?? ""} ${loaded ? "opacity-100" : "opacity-0"}`}
+          onLoad={() => {
+            setLoaded(true);
+            finish();
+            onLoad?.();
+          }}
+          onError={() => {
+            finish();
+            onError?.();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function AnnotatedImagePreview({
   image,
   annotations,
   predictions,
   gtMatches,
   density,
+  thumbWidth,
+  eager,
   showGroundTruth,
   showPredictions,
   colorByError,
@@ -582,6 +735,8 @@ function AnnotatedImagePreview({
   predictions: PredictionBox[];
   gtMatches: Map<number, GtMatch>;
   density: GalleryDensity;
+  thumbWidth: number;
+  eager: boolean;
   showGroundTruth: boolean;
   showPredictions: boolean;
   colorByError: boolean;
@@ -590,34 +745,44 @@ function AnnotatedImagePreview({
   runColors: Record<string, string>;
 }) {
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setLoadFailed(false);
+    setLoaded(false);
+  }, [image.file_path, image.id]);
 
   return (
     <div className="relative h-full w-full">
       {!loadFailed ? (
         <>
-          <img
-            src={api.imageUrl(image.file_path, undefined, density === "compact" ? 360 : 520)}
+          <GalleryThumb
+            src={api.imageUrl(image.file_path, undefined, thumbWidth)}
             alt={image.file_path}
-            loading="lazy"
+            eager={eager}
+            priority={eager ? 2 : 1}
             className="absolute inset-0 h-full w-full"
+            onLoad={() => setLoaded(true)}
             onError={() => setLoadFailed(true)}
           />
-          <div className="pointer-events-none absolute inset-0">
-            <BoxLayer
-              image={image}
-              annotations={annotations}
-              predictions={predictions}
-              gtMatches={gtMatches}
-              showGroundTruth={showGroundTruth}
-              showPredictions={showPredictions}
-              colorByError={colorByError}
-              showScores={density === "comfortable"}
-              includeScore={showScores}
-              activeRunId={activeRunId}
-              runColors={runColors}
-              thick={false}
-            />
-          </div>
+          {loaded ? (
+            <div className="pointer-events-none absolute inset-0">
+              <BoxLayer
+                image={image}
+                annotations={annotations}
+                predictions={predictions}
+                gtMatches={gtMatches}
+                showGroundTruth={showGroundTruth}
+                showPredictions={showPredictions}
+                colorByError={colorByError}
+                showScores={density === "comfortable"}
+                includeScore={showScores}
+                activeRunId={activeRunId}
+                runColors={runColors}
+                thick={false}
+              />
+            </div>
+          ) : null}
         </>
       ) : (
         <div className="flex h-full items-center justify-center text-xs uppercase tracking-[0.2em] text-slate-500">
@@ -641,6 +806,9 @@ function ImageDetailModal({
   runColors,
   imageIndex,
   imageCount,
+  previousImage = null,
+  nextImage = null,
+  previewWidth,
   hasPreviousImage,
   hasNextImage,
   onPrevious,
@@ -663,6 +831,9 @@ function ImageDetailModal({
   runColors: Record<string, string>;
   imageIndex: number;
   imageCount: number;
+  previousImage?: ViewImage | null;
+  nextImage?: ViewImage | null;
+  previewWidth: number;
   hasPreviousImage: boolean;
   hasNextImage: boolean;
   onPrevious: () => void;
@@ -726,6 +897,12 @@ function ImageDetailModal({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const previewSrc = api.imageUrl(image.file_path, undefined, previewWidth);
+  const fullSrc = api.imageUrl(image.file_path);
+  const [loadedImageId, setLoadedImageId] = useState<number | null>(null);
+  const [fullImageId, setFullImageId] = useState<number | null>(null);
+  const imageReady = loadedImageId === image.id;
+  const displaySrc = fullImageId === image.id ? fullSrc : previewSrc;
   const tagSuggestions = useMemo(() => {
     const query = tagDraft.trim().toLowerCase();
     const used = new Set(image.tags ?? []);
@@ -751,7 +928,33 @@ function ImageDetailModal({
     setSelectedKey(null);
     setTagDraft("");
     setTagMenuOpen(false);
+    setLoadedImageId(null);
+    setFullImageId(null);
   }, [image.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const full = new Image();
+    full.decoding = "async";
+    full.src = fullSrc;
+    full.onload = () => {
+      if (!cancelled) {
+        setFullImageId(image.id);
+      }
+    };
+    const neighbors = [previousImage, nextImage].filter((item): item is ViewImage => item != null);
+    for (const neighbor of neighbors) {
+      const preview = new Image();
+      preview.decoding = "async";
+      preview.src = api.imageUrl(neighbor.file_path, undefined, previewWidth);
+      const fullNeighbor = new Image();
+      fullNeighbor.decoding = "async";
+      fullNeighbor.src = api.imageUrl(neighbor.file_path);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [fullSrc, image.id, nextImage, previousImage, previewWidth]);
 
   useLayoutEffect(() => {
     const pane = paneRef.current;
@@ -955,31 +1158,38 @@ function ImageDetailModal({
               onPointerDown={onStagePointerDown}
               onDoubleClick={resetZoom}
             >
+              {!imageReady ? <div className="absolute inset-0 animate-pulse rounded-xl bg-slate-800" /> : null}
               <img
-                src={api.imageUrl(image.file_path)}
+                key={image.id}
+                src={displaySrc}
                 alt={image.file_path}
                 draggable={false}
-                className="block h-full w-full rounded-xl"
+                decoding="async"
+                fetchPriority="high"
+                className={`block h-full w-full rounded-xl ${imageReady ? "opacity-100" : "opacity-0"}`}
+                onLoad={() => setLoadedImageId(image.id)}
               />
-              <PolygonLayer image={image} annotations={annotations} />
-              <div className="pointer-events-none absolute inset-0">
-                <BoxLayer
-                  image={image}
-                  annotations={annotations}
-                  predictions={predictions}
-                  gtMatches={gtMatches}
-                  showGroundTruth={showGroundTruth}
-                  showPredictions={showPredictions}
-                  colorByError={colorByError}
-                  showScores={showScores}
-                  includeScore={showScores}
-                  activeRunId={activeRunId}
-                  runColors={runColors}
-                  thick
-                  selectedKey={selectedKey}
-                  labelScale={zoom.scale}
-                />
-              </div>
+              {imageReady ? <PolygonLayer image={image} annotations={annotations} /> : null}
+              {imageReady ? (
+                <div className="pointer-events-none absolute inset-0">
+                  <BoxLayer
+                    image={image}
+                    annotations={annotations}
+                    predictions={predictions}
+                    gtMatches={gtMatches}
+                    showGroundTruth={showGroundTruth}
+                    showPredictions={showPredictions}
+                    colorByError={colorByError}
+                    showScores={showScores}
+                    includeScore={showScores}
+                    activeRunId={activeRunId}
+                    runColors={runColors}
+                    thick
+                    selectedKey={selectedKey}
+                    labelScale={zoom.scale}
+                  />
+                </div>
+              ) : null}
             </div>
             <p className="pointer-events-none absolute bottom-3 left-3 rounded-full border border-slate-700/80 bg-slate-950/80 px-3 py-1 text-[11px] uppercase tracking-[0.16em] text-slate-400">
               Click a box · scroll to zoom{zoom.scale > 1 ? " · drag to move · double-click to reset" : ""}
@@ -1437,6 +1647,36 @@ function PolygonLayer({ image, annotations }: { image: ViewImage; annotations: V
 
 function annotationKey(id: number): string {
   return `gt:${id}`;
+}
+
+const FALSE_POSITIVE_OUTCOMES = new Set(["background", "class_confusion", "duplicate"]);
+const FALSE_NEGATIVE_OUTCOMES = new Set(["fn", "localization_miss"]);
+
+function groundTruthVisible(match: GtMatch | undefined, boxOutcomes: string[]): boolean {
+  if (boxOutcomes.length === 0) {
+    return true;
+  }
+  const outcome = match?.outcome;
+  if (boxOutcomes.includes("tp") && outcome === "tp") {
+    return true;
+  }
+  if (boxOutcomes.includes("fn") && outcome != null && FALSE_NEGATIVE_OUTCOMES.has(outcome)) {
+    return true;
+  }
+  return false;
+}
+
+function predictionVisible(box: PredictionBox, boxOutcomes: string[]): boolean {
+  if (boxOutcomes.length === 0) {
+    return true;
+  }
+  if (boxOutcomes.includes("tp") && box.outcome === "tp") {
+    return true;
+  }
+  if (boxOutcomes.includes("fp") && FALSE_POSITIVE_OUTCOMES.has(box.outcome)) {
+    return true;
+  }
+  return false;
 }
 
 function predictionKey(runId: string, id: number): string {

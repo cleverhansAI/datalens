@@ -10,7 +10,7 @@ app = typer.Typer(help="Open the DataLens app, or work with saved project data."
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
-    port: int | None = typer.Option(None, help="Port to bind. Defaults to a free local port."),
+    port: int | None = typer.Option(None, help="Port to bind. Defaults to 8000, or a free port if 8000 is taken."),
     idle_timeout: int = typer.Option(30, help="Minutes of inactivity before exit. 0 disables the timeout."),
     no_browser: bool = typer.Option(False, "--no-browser", help="Do not open a browser window.")
 ) -> None:
@@ -31,7 +31,7 @@ def open_dataset(
         "--predictions",
         help="Detection JSON path, or name=path. Repeat to compare several runs."
     ),
-    port: int | None = typer.Option(None, help="Port to bind. Defaults to a free local port."),
+    port: int | None = typer.Option(None, help="Port to bind. Defaults to 8000, or a free port if 8000 is taken."),
     idle_timeout: int = typer.Option(30, help="Minutes of inactivity before exit. 0 disables the timeout."),
     no_browser: bool = typer.Option(False, "--no-browser", help="Do not open a browser window.")
 ) -> None:

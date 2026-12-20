@@ -45,7 +45,7 @@ pip install -e ".[dev]"
 datalens
 ```
 
-`datalens` serves the API and the web UI, opens a browser, and keeps running until you press Ctrl+C or it sits idle for 30 minutes. The database opens with the app and checkpoints when the app stops.
+`datalens` serves the API and the web UI at `http://127.0.0.1:8000`, opens a browser, and keeps running until you press Ctrl+C or it sits idle for 30 minutes. If port 8000 is already taken, it starts on a free port instead. Pass `--port` to choose a port yourself. The database opens with the app and checkpoints when the app stops.
 
 To view data that is already imported, run `datalens` again from the same project. That reopens `.datalens/` and does not read the COCO file again. The browser opens on the last dataset.
 

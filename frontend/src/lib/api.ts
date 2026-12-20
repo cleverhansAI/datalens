@@ -242,6 +242,7 @@ export type PredictionSession = {
   show_predictions: boolean;
   color_by_error: boolean;
   show_scores: boolean;
+  box_outcomes?: string[];
   failure_outcomes: string[];
   max_crops: number;
 };

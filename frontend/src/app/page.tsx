@@ -2465,6 +2465,7 @@ export default function HomePage() {
               showPredictions={predictionSettings.showPredictions}
               colorByError={predictionSettings.colorByError}
               showScores={predictionSettings.showScores}
+              boxOutcomes={predictionSettings.boxOutcomes}
               activeRunId={predictionSettings.activeRunId}
               runColors={predictionColors}
               onSimilar={showSimilar}
@@ -3802,6 +3803,7 @@ function settingsFromSession(session: PredictionSession): PredictionSettings {
     showPredictions: session.show_predictions,
     colorByError: session.color_by_error,
     showScores: session.show_scores,
+    boxOutcomes: session.box_outcomes ?? [],
     failureOutcomes: session.failure_outcomes ?? ["background", "fn"],
     maxCrops: session.max_crops ?? 2000
   };
@@ -3834,6 +3836,7 @@ function sessionFromSettings(datasetId: string, settings: PredictionSettings): P
     show_predictions: settings.showPredictions,
     color_by_error: settings.colorByError,
     show_scores: settings.showScores,
+    box_outcomes: settings.boxOutcomes,
     failure_outcomes: settings.failureOutcomes,
     max_crops: settings.maxCrops
   };

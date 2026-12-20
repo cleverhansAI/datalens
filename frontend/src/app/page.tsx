@@ -749,7 +749,11 @@ export default function HomePage() {
     }
     const generation = ++viewGenerationRef.current;
     const metricEpoch = ++metricEpochRef.current;
-    setMetricTask(null);
+    const requestKey = predictionFilter ? metricRequestKey(datasetId, predictionFilter, currentViewSpec) : null;
+    const savedTaskId = requestKey ? readMetricTask(requestKey) : null;
+    if (!savedTaskId) {
+      setMetricTask(null);
+    }
     galleryAbortRef.current?.abort();
     const controller = new AbortController();
     galleryAbortRef.current = controller;
@@ -761,20 +765,41 @@ export default function HomePage() {
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const result = await api.queryView(
+          const viewPromise = api.queryView(
             datasetId,
             buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
             signal
           );
+          let resumed = false;
+          if (savedTaskId && requestKey) {
+            try {
+              const saved = await api.taskStatus(savedTaskId);
+              if (generation === viewGenerationRef.current && metricEpoch === metricEpochRef.current && !signal.aborted && saved.state !== "failed") {
+                setMetricTask(saved);
+                if (saved.state === "done" && saved.result) {
+                  setPredictionSummary(saved.result as PredictionSummary);
+                }
+                resumed = true;
+              }
+            } catch (error) {
+              if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
+                return;
+              }
+            }
+          }
+          const result = await viewPromise;
           if (generation !== viewGenerationRef.current || signal.aborted) {
             return;
           }
           setView(result);
           setLoading(false);
           setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
-          if (!predictionFilter) {
+          if (!predictionFilter || !requestKey) {
             setPredictionSummary(null);
             setMetricTask(null);
+            return;
+          }
+          if (resumed) {
             return;
           }
           const task = await api.predictionSummaryAsync(datasetId, {
@@ -793,7 +818,11 @@ export default function HomePage() {
           if (generation !== viewGenerationRef.current || metricEpoch !== metricEpochRef.current || signal.aborted) {
             return;
           }
+          rememberMetricTask(requestKey, task.task_id);
           setMetricTask(task);
+          if (task.state === "done" && task.result) {
+            setPredictionSummary(task.result as PredictionSummary);
+          }
         } catch (error) {
           if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
             return;
@@ -2220,6 +2249,7 @@ export default function HomePage() {
         <SidebarResizeHandle workspaceRef={workspaceRef} width={sidebarWidth} onWidthChange={updateSidebarWidth} />
 
         <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
+          {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} /> : null}
           <section>
             <StatsPanels
               view={showEmbeddingGallery ? embeddingGallery ?? view : view}
@@ -2233,7 +2263,6 @@ export default function HomePage() {
               showImageMetrics={false}
             />
           </section>
-          {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} /> : null}
           {predictionSummary && predictionSettings.activeRunId ? (
             <PredictionCharts
               summary={predictionSummary}
@@ -3556,6 +3585,43 @@ function formatBboxFilterSummary(
 function isFullRange(range: RangeFilterState, limit: number): boolean {
   const safeLimit = Math.max(1, limit);
   return range.min <= 0 && range.max >= safeLimit;
+}
+
+const METRIC_TASK_STORAGE_KEY = "datalens-metric-task";
+
+function metricRequestKey(datasetId: string, filter: PredictionFilter, view: ViewSpec): string {
+  return JSON.stringify({
+    datasetId,
+    runIds: filter.visible_run_ids.length > 0 ? filter.visible_run_ids : [filter.active_run_id],
+    score: filter.score_threshold,
+    iou: filter.iou_threshold,
+    ignored: filter.ignored_classes,
+    classes: filter.classes,
+    minWidth: filter.min_width,
+    maxWidth: filter.max_width,
+    minHeight: filter.min_height,
+    maxHeight: filter.max_height,
+    filters: view.filters,
+    similarity: view.similarity,
+    unit: view.unit
+  });
+}
+
+function readMetricTask(key: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(METRIC_TASK_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const saved = JSON.parse(raw) as { key?: string; taskId?: string };
+    return saved.key === key && saved.taskId ? saved.taskId : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberMetricTask(key: string, taskId: string) {
+  sessionStorage.setItem(METRIC_TASK_STORAGE_KEY, JSON.stringify({ key, taskId }));
 }
 
 function buildPredictionFilter(settings: PredictionSettings, runs: PredictionRun[]): PredictionFilter | null {

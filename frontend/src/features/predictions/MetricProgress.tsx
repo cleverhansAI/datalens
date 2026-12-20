@@ -50,7 +50,7 @@ export function MetricProgress({ task }: { task: TaskStatus }) {
   const eta = failed ? "Could not finish" : steps.length === 0 ? "Estimating time left…" : formatRemaining(remaining);
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+    <div className="sticky top-0 z-30 rounded-xl border border-cyan-900/80 bg-slate-950 p-3 shadow-[0_16px_40px_rgba(2,6,23,0.9)]">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Calculating metrics</p>
@@ -82,7 +82,7 @@ export function MetricProgress({ task }: { task: TaskStatus }) {
                   <span className="font-mono text-[11px] tabular-nums text-slate-400">{stepCount(step)}</span>
                 </div>
                 <div
-                  className="h-1.5 overflow-hidden rounded-full bg-slate-800"
+                  className="h-2.5 overflow-hidden rounded-full bg-slate-800"
                   role="progressbar"
                   aria-valuemin={0}
                   aria-valuemax={Math.max(step.total, 1)}
@@ -97,7 +97,7 @@ export function MetricProgress({ task }: { task: TaskStatus }) {
           })}
         </ul>
       ) : (
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-800">
+        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-800">
           <div className={`h-full rounded-full ${failed ? "bg-rose-500" : "bg-cyan-400"}`} style={{ width: failed ? "100%" : "8%" }} />
         </div>
       )}

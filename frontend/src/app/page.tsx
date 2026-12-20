@@ -15,6 +15,7 @@ import {
 
 import { BrandMark } from "@/components/BrandMark";
 import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
+import { SearchableFilterList } from "@/features/filters/SearchableFilterList";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import {
   canEvaluateLocally,
@@ -1930,75 +1931,18 @@ export default function HomePage() {
                 >
                   <div className="space-y-3">
                     <p className="text-xs text-slate-500">
-                      Select one or more latest-directory names. Leave none selected to include every directory.
+                      Click directory boxes or search by name. Leave none selected to include every directory.
                     </p>
-                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                      <label
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 transition ${
-                          directoryFilter.length === 0
-                            ? "border-cyan-400/45 bg-cyan-400/10 text-slate-100"
-                            : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="sr-only"
-                          checked={directoryFilter.length === 0}
-                          onChange={() => setDirectoryFilter([])}
-                        />
-                        <span
-                          aria-hidden="true"
-                          className={`flex h-5 w-5 items-center justify-center rounded-md border text-[11px] font-bold ${
-                            directoryFilter.length === 0
-                              ? "border-cyan-300 bg-cyan-400/90 text-slate-950"
-                              : "border-slate-700 bg-slate-900 text-transparent"
-                          }`}
-                        >
-                          ✓
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">All directories</span>
-                          <span className="block text-xs uppercase tracking-[0.18em] text-slate-500">
-                            Show every directory
-                          </span>
-                        </span>
-                      </label>
-                      {directoryOptions.map(([directoryName, count]) => {
-                        const selected = directoryFilter.includes(directoryName);
-                        return (
-                          <label
-                            key={directoryName}
-                            className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 transition ${
-                              selected
-                                ? "border-cyan-400/45 bg-cyan-400/10 text-slate-100"
-                                : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="sr-only"
-                              checked={selected}
-                              onChange={() => toggleDirectoryFilter(directoryName)}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`flex h-5 w-5 items-center justify-center rounded-md border text-[11px] font-bold ${
-                                selected
-                                  ? "border-cyan-300 bg-cyan-400/90 text-slate-950"
-                                  : "border-slate-700 bg-slate-900 text-transparent"
-                              }`}
-                            >
-                              ✓
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium">
-                                {directoryName} <span className="text-slate-500">({count})</span>
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                    <SearchableFilterList
+                      options={directoryOptions}
+                      selected={directoryFilter}
+                      allLabel="All directories"
+                      allHint="Show every directory"
+                      searchPlaceholder="Search directories"
+                      emptyLabel="No directories start with that text"
+                      onToggle={toggleDirectoryFilter}
+                      onClear={() => setDirectoryFilter([])}
+                    />
                   </div>
                 </FilterBlock>
                 <FilterBlock
@@ -2009,75 +1953,18 @@ export default function HomePage() {
                 >
                   <div className="space-y-3">
                     <p className="text-xs text-slate-500">
-                      Select one or more class boxes. Leave none selected to keep every class visible.
+                      Click class boxes or search by name. Leave none selected to keep every class visible.
                     </p>
-                    <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-                      <label
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 transition ${
-                          classFilter.length === 0
-                            ? "border-cyan-400/45 bg-cyan-400/10 text-slate-100"
-                            : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="sr-only"
-                          checked={classFilter.length === 0}
-                          onChange={() => setClassFilter([])}
-                        />
-                        <span
-                          aria-hidden="true"
-                          className={`flex h-5 w-5 items-center justify-center rounded-md border text-[11px] font-bold ${
-                            classFilter.length === 0
-                              ? "border-cyan-300 bg-cyan-400/90 text-slate-950"
-                              : "border-slate-700 bg-slate-900 text-transparent"
-                          }`}
-                        >
-                          ✓
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">All classes</span>
-                          <span className="block text-xs uppercase tracking-[0.18em] text-slate-500">
-                            Show every class
-                          </span>
-                        </span>
-                      </label>
-                      {classOptions.map(([className, count]) => {
-                        const selected = classFilter.includes(className);
-                        return (
-                          <label
-                            key={className}
-                            className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 transition ${
-                              selected
-                                ? "border-cyan-400/45 bg-cyan-400/10 text-slate-100"
-                                : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="sr-only"
-                              checked={selected}
-                              onChange={() => toggleClassFilter(className)}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`flex h-5 w-5 items-center justify-center rounded-md border text-[11px] font-bold ${
-                                selected
-                                  ? "border-cyan-300 bg-cyan-400/90 text-slate-950"
-                                  : "border-slate-700 bg-slate-900 text-transparent"
-                              }`}
-                            >
-                              ✓
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium">
-                                {className} <span className="text-slate-500">({count})</span>
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                    <SearchableFilterList
+                      options={classOptions}
+                      selected={classFilter}
+                      allLabel="All classes"
+                      allHint="Show every class"
+                      searchPlaceholder="Search classes"
+                      emptyLabel="No classes start with that text"
+                      onToggle={toggleClassFilter}
+                      onClear={() => setClassFilter([])}
+                    />
                   </div>
                 </FilterBlock>
                 <FilterBlock

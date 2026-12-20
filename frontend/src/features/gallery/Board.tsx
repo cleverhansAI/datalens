@@ -717,10 +717,12 @@ function ImageDetailModal({
     [predictions]
   );
   const dialogRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ImageZoom>({ scale: 1, x: 0, y: 0 });
   const [zoom, setZoom] = useState<ImageZoom>({ scale: 1, x: 0, y: 0 });
+  const [fittedSize, setFittedSize] = useState<{ width: number; height: number } | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
@@ -750,6 +752,24 @@ function ImageDetailModal({
     setTagDraft("");
     setTagMenuOpen(false);
   }, [image.id]);
+
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane || image.width <= 0 || image.height <= 0) {
+      setFittedSize(null);
+      return;
+    }
+    const update = (availWidth: number, availHeight: number) => {
+      setFittedSize(fitImageInPane(availWidth, availHeight, image.width, image.height));
+    };
+    const measure = () => {
+      update(pane.clientWidth - horizontalPadding(pane), pane.clientHeight - verticalPadding(pane));
+    };
+    measure();
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [image.height, image.id, image.width]);
 
   useEffect(() => {
     const previous = document.body.style.overflow;
@@ -901,7 +921,10 @@ function ImageDetailModal({
           </div>
         </div>
         <div className="grid h-[calc(95vh-7.5rem)] gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="relative flex min-h-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+          <div
+            ref={paneRef}
+            className="relative flex min-h-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/80 p-4"
+          >
             <button
               type="button"
               aria-label="Show previous image"
@@ -922,8 +945,10 @@ function ImageDetailModal({
             </button>
             <div
               ref={stageRef}
-              className={`relative inline-block max-h-full max-w-full ${zoom.scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
+              className={`relative inline-block ${zoom.scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
               style={{
+                width: fittedSize?.width,
+                height: fittedSize?.height,
                 transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`,
                 transformOrigin: "center center"
               }}
@@ -934,7 +959,7 @@ function ImageDetailModal({
                 src={api.imageUrl(image.file_path)}
                 alt={image.file_path}
                 draggable={false}
-                className="block max-h-[82vh] max-w-full rounded-xl"
+                className="block h-full w-full rounded-xl"
               />
               <PolygonLayer image={image} annotations={annotations} />
               <div className="pointer-events-none absolute inset-0">
@@ -1188,6 +1213,32 @@ type ImageZoom = { scale: number; x: number; y: number };
 
 function clampZoom(scale: number): number {
   return Math.min(12, Math.max(1, scale));
+}
+
+function horizontalPadding(element: HTMLElement): number {
+  const style = window.getComputedStyle(element);
+  return Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+}
+
+function verticalPadding(element: HTMLElement): number {
+  const style = window.getComputedStyle(element);
+  return Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+}
+
+function fitImageInPane(
+  availWidth: number,
+  availHeight: number,
+  imageWidth: number,
+  imageHeight: number
+): { width: number; height: number } | null {
+  if (availWidth <= 0 || availHeight <= 0 || imageWidth <= 0 || imageHeight <= 0) {
+    return null;
+  }
+  const scale = Math.min(1, availWidth / imageWidth, availHeight / imageHeight);
+  return {
+    width: Math.max(1, imageWidth * scale),
+    height: Math.max(1, imageHeight * scale)
+  };
 }
 
 function nextImageZoom(current: ImageZoom, nextScale: number, pointerX: number, pointerY: number): ImageZoom {

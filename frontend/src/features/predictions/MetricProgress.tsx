@@ -16,10 +16,12 @@ import type { TaskStatus } from "@/lib/api";
 
 export function MetricProgress({
   task,
-  title = "Calculating metrics"
+  title = "Calculating metrics",
+  pinned = true
 }: {
   task: TaskStatus;
   title?: string;
+  pinned?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const samplesRef = useRef<Record<string, StepSample[]>>({});
@@ -56,7 +58,13 @@ export function MetricProgress({
   const eta = failed ? "Could not finish" : steps.length === 0 ? "Estimating time left…" : formatRemaining(remaining);
 
   return (
-    <div className="sticky top-0 z-30 rounded-xl border border-cyan-900/80 bg-slate-950 p-3 shadow-[0_16px_40px_rgba(2,6,23,0.9)]">
+    <div
+      className={
+        pinned
+          ? "sticky top-0 z-30 rounded-xl border border-cyan-900/80 bg-slate-950 p-3 shadow-[0_16px_40px_rgba(2,6,23,0.9)]"
+          : "rounded-xl border border-slate-800 bg-slate-950/80 p-3"
+      }
+    >
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs uppercase tracking-[0.16em] text-slate-500">{title}</p>

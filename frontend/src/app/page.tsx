@@ -2369,7 +2369,6 @@ export default function HomePage() {
           {showViewProgress && viewTask && viewTask.state !== "done" ? (
             <MetricProgress task={viewTask} title="Loading view" />
           ) : null}
-          {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} /> : null}
           <section>
             <StatsPanels
               view={showEmbeddingGallery ? embeddingGallery ?? statsView ?? view : statsView ?? view}
@@ -2384,6 +2383,7 @@ export default function HomePage() {
               showImageMetrics={false}
             />
           </section>
+          {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} pinned={false} /> : null}
           {predictionSummary && predictionSettings.activeRunId ? (
             <PredictionCharts
               summary={predictionSummary}

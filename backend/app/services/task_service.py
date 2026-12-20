@@ -5,7 +5,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from uuid import uuid4
 
-from app.models.schemas import TaskStatus
+from app.models.schemas import TaskStatus, TaskStep
 
 
 class TaskService:
@@ -93,7 +93,10 @@ class TaskService:
             if total is not None:
                 update["total"] = total
             if steps is not None:
-                update["steps"] = steps
+                update["steps"] = [
+                    step if isinstance(step, TaskStep) else TaskStep.model_validate(step)
+                    for step in steps
+                ]
             self._tasks[task_id] = current.model_copy(update=update)
 
 

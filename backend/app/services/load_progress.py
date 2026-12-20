@@ -13,6 +13,15 @@ DATASET_LOAD_STEPS: list[tuple[str, str]] = [
     ("write_annotations", "Adding annotations to the database"),
 ]
 
+VIEW_QUERY_STEPS: list[tuple[str, str]] = [
+    ("load", "Loading dataset"),
+    ("filter", "Filtering the view"),
+    ("rank", "Applying prediction ranking"),
+    ("stats", "Computing view stats"),
+    ("page", "Building gallery page"),
+    ("overlays", "Loading overlays"),
+]
+
 _SHARED_TOTALS = {
     "prepare_images": ("measure", "write_images"),
     "prepare_annotations": ("write_annotations",),

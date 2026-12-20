@@ -121,17 +121,27 @@ class PredictionService:
                 ("summarize", "Summarizing metrics"),
             ]
         )
+        from app.services.view_service import QueryCancelled, view_service
+
+        generation = view_service.current_generation(dataset_id)
+
+        def check_cancel() -> None:
+            if generation != view_service.current_generation(dataset_id):
+                raise QueryCancelled("Metric calculation cancelled")
         runs = self.list_runs(dataset_id)
         by_id = {run.id: run for run in runs}
         selected = request.run_ids or [run.id for run in runs]
         ignored = set(request.ignored_classes)
+        check_cancel()
         if _view_limits_images(request.view):
             tracker.start("view")
+            tracker.reserve("view", 1)
             image_ids = self._view_image_ids(dataset_id, request)
             tracker.update("view", 1, 1)
         else:
             image_ids = None
             tracker.update("view", 0, 0)
+        check_cancel()
         records: list[RunMetricRecord] = []
         notes: list[str] = []
 
@@ -139,6 +149,7 @@ class PredictionService:
             tracker.update("ap", done, total)
 
         for run_id in selected:
+            check_cancel()
             run = by_id.get(run_id)
             if run is None:
                 raise KeyError(f"Prediction run not found: {run_id}")

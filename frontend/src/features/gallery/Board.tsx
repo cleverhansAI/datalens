@@ -17,6 +17,7 @@ type Props = {
   loading: boolean;
   density: GalleryDensity;
   loadingMore?: boolean;
+  optimistic?: boolean;
   onLoadMore?: () => void;
   showGroundTruth?: boolean;
   showPredictions?: boolean;
@@ -171,6 +172,7 @@ export function Board({
   loading,
   density,
   loadingMore = false,
+  optimistic = false,
   onLoadMore,
   showGroundTruth = true,
   showPredictions = true,
@@ -263,7 +265,7 @@ export function Board({
   const hasMoreImages = hasBufferedImages || (hasRemoteImages && Boolean(onLoadMore));
 
   useEffect(() => {
-    if (loading || selectedImageId != null || !hasMoreImages || loadingMore) {
+    if ((loading && !optimistic) || selectedImageId != null || !hasMoreImages || loadingMore) {
       return;
     }
     const node = sentinelRef.current;
@@ -288,7 +290,7 @@ export function Board({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [density, hasBufferedImages, hasMoreImages, hasRemoteImages, loading, loadingMore, renderCount, selectedImageId]);
+  }, [density, hasBufferedImages, hasMoreImages, hasRemoteImages, loading, loadingMore, optimistic, renderCount, selectedImageId]);
 
   function showPreviousImage() {
     if (!hasPreviousImage) {
@@ -335,13 +337,15 @@ export function Board({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hasNextImage, hasPreviousImage, selectedImage, selectedImageIndex, view]);
 
-  if (!view) {
+  if (!view || (loading && view.images.length === 0 && view.annotations.length === 0)) {
     if (loading) {
       return (
         <div className="card p-4">
           <div className="mb-2 text-sm text-slate-300">Loading dataset view...</div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-            <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-400" />
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-4">
+            {Array.from({ length: 8 }).map((_, index) => (
+              <div key={index} className="aspect-[4/3] animate-pulse rounded-xl bg-slate-800" />
+            ))}
           </div>
         </div>
       );
@@ -349,7 +353,7 @@ export function Board({
     return <div className="card p-4 text-slate-300">No dataset selected yet.</div>;
   }
   return (
-    <div className="space-y-4">
+    <div className={`space-y-4 ${optimistic ? "opacity-90" : ""}`}>
       {loading ? (
         <div className="h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
           <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-400" />
@@ -359,6 +363,7 @@ export function Board({
         <div className="flex items-center justify-between gap-3">
           <h2 className="panel-title text-xs font-semibold">Image Field</h2>
           <span className="text-[10px] uppercase tracking-[0.14em] text-slate-500">
+            {optimistic ? "Showing known matches · " : ""}
             Rendering {visibleCount} of {totalCount} {unit === "object" ? "objects" : "images"} in this view
           </span>
         </div>
@@ -381,7 +386,7 @@ export function Board({
               <div key={annotation.id} className="card overflow-hidden p-1.5">
                 <button type="button" className="block w-full text-left" onClick={() => setSelectedImageId(image.id)}>
                   <img
-                    src={api.imageUrl(image.file_path, annotation.bbox_xywh)}
+                    src={api.imageUrl(image.file_path, annotation.bbox_xywh, 480)}
                     alt={annotation.class_name}
                     className="aspect-square w-full rounded-xl object-cover"
                   />
@@ -591,7 +596,7 @@ function AnnotatedImagePreview({
       {!loadFailed ? (
         <>
           <img
-            src={api.imageUrl(image.file_path)}
+            src={api.imageUrl(image.file_path, undefined, density === "compact" ? 360 : 520)}
             alt={image.file_path}
             loading="lazy"
             className="absolute inset-0 h-full w-full"

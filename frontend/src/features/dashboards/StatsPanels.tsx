@@ -20,7 +20,8 @@ export function StatsPanels({
   onObjectCountToggle,
   onClearObjectCount,
   embedded = false,
-  showImageMetrics = true
+  showImageMetrics = true,
+  updating = false
 }: {
   view: ViewResult | null;
   selectedClasses: string[];
@@ -31,6 +32,7 @@ export function StatsPanels({
   onClearObjectCount?: () => void;
   embedded?: boolean;
   showImageMetrics?: boolean;
+  updating?: boolean;
 }) {
   const classEntries = Object.entries(view?.class_distribution ?? {}).sort(
     (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
@@ -400,7 +402,10 @@ export function StatsPanels({
   );
 
   return (
-    <div className={`grid grid-cols-1 items-start gap-2 ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
+    <div className={`grid grid-cols-1 items-start gap-2 ${updating ? "opacity-60" : ""} ${showImageMetrics ? "xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-2"}`}>
+      {updating ? (
+        <p className="xl:col-span-full text-xs uppercase tracking-[0.16em] text-slate-500">Updating view stats</p>
+      ) : null}
       {showImageMetrics ? (
         <div className={panelClassName}>
           <h3 className="panel-title text-sm font-semibold">Image Metrics</h3>

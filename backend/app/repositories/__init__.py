@@ -45,5 +45,11 @@ class _RepoProxy:
     def __getattr__(self, name: str):
         return getattr(get_repo(), name)
 
+    def __setattr__(self, name: str, value) -> None:
+        setattr(get_repo(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(get_repo(), name)
+
 
 repo = _RepoProxy()

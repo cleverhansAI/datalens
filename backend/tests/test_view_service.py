@@ -187,7 +187,7 @@ def test_query_preserves_full_view_metadata_when_paginated() -> None:
         ]
     )
 
-    service.resolve = lambda dataset_id, spec: service._build_full_view(bundle, spec)  # type: ignore[method-assign]
+    service.resolve = lambda dataset_id, spec, **_kwargs: service._build_full_view(bundle, spec)  # type: ignore[method-assign]
     result = service.query("d1", ViewSpec(group_by="class", page=1, page_size=1))
 
     assert result.total == 3
@@ -558,3 +558,36 @@ def test_objects_per_image_keeps_the_common_counts_when_a_few_images_are_crowded
     assert tail.image_count == 1
     assert tail.label == "2k+"
     assert all(item.min_count > 50 or item.max_count < 1000 for item in result.objects_per_image)
+
+
+def test_query_reuses_cached_membership_for_later_pages(monkeypatch) -> None:
+    service = ViewService()
+    bundle = DatasetBundle(
+        dataset=Dataset(
+            id="d1",
+            name="demo",
+            source_uri="source.json",
+            created_at=datetime.now(tz=UTC),
+            image_count=3,
+            annotation_count=0,
+        ),
+        images=[
+            ImageRecord(id=1, file_path="/a.jpg", directory_name="a", width=10, height=10, aspect_ratio=1.0),
+            ImageRecord(id=2, file_path="/b.jpg", directory_name="a", width=10, height=10, aspect_ratio=1.0),
+            ImageRecord(id=3, file_path="/c.jpg", directory_name="a", width=10, height=10, aspect_ratio=1.0),
+        ],
+        annotations=[],
+    )
+    calls = {"count": 0}
+
+    def fake_bundle(dataset_id: str) -> DatasetBundle:
+        calls["count"] += 1
+        return bundle
+
+    monkeypatch.setattr(view_service_module.repo, "get_dataset_bundle", fake_bundle)
+    first = service.query("d1", ViewSpec(page=1, page_size=1))
+    second = service.query("d1", ViewSpec(page=2, page_size=1))
+    assert first.images[0].id == 1
+    assert second.images[0].id == 2
+    assert first.total == 3
+    assert calls["count"] == 1

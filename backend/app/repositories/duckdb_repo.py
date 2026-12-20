@@ -51,10 +51,13 @@ class DuckDBRepository:
         self._lock = threading.RLock()
         self._prediction_insert_batch = 25_000
         self._conn = duckdb.connect(self._resolve_path(db_url))
+        self._bundles: dict[str, DatasetBundle] = {}
+        self._bundle_epoch: dict[str, int] = {}
         self._create_tables()
 
     def close(self) -> None:
         with self._lock:
+            self._bundles.clear()
             if self._conn is None:
                 return
             self._conn.execute("CHECKPOINT")
@@ -185,6 +188,15 @@ class DuckDBRepository:
                 ON predictions (dataset_id, run_id, image_id)
                 """
             )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS images_by_dataset ON images (dataset_id, id)"
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS annotations_by_dataset_image
+                ON annotations (dataset_id, image_id)
+                """
+            )
             self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS blur DOUBLE")
             self._conn.execute("ALTER TABLE images ADD COLUMN IF NOT EXISTS brightness DOUBLE")
             self._conn.execute(
@@ -220,6 +232,21 @@ class DuckDBRepository:
                     value_num DOUBLE,
                     PRIMARY KEY (dataset_id, image_id, key)
                 );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS image_tags_by_dataset ON image_tags (dataset_id, image_id)"
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS annotation_tags_by_dataset
+                ON annotation_tags (dataset_id, annotation_id)
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS image_attributes_by_dataset
+                ON image_attributes (dataset_id, image_id)
                 """
             )
 
@@ -308,6 +335,7 @@ class DuckDBRepository:
             self._store_record_extras(dataset_id, images, annotations)
         if progress_callback:
             progress_callback(1.0, "Dataset ingestion complete")
+        self.invalidate_bundle(dataset_id)
         return dataset
 
     def _insert_records_in_batches(
@@ -420,6 +448,7 @@ class DuckDBRepository:
                     """,
                     [dataset_id, annotation_id, cleaned],
                 )
+        self.invalidate_bundle(dataset_id)
 
     def delete_tag(self, dataset_id: str, tag: str) -> None:
         cleaned = tag.strip()
@@ -434,6 +463,7 @@ class DuckDBRepository:
                 "DELETE FROM annotation_tags WHERE dataset_id = ? AND tag = ?",
                 [dataset_id, cleaned],
             )
+        self.invalidate_bundle(dataset_id)
 
     def update_image_appearance(
         self,
@@ -456,6 +486,7 @@ class DuckDBRepository:
                     for image_id, avg_hue, phash, blur, brightness in rows
                 ],
             )
+        self.invalidate_bundle(dataset_id)
 
     def list_datasets(self) -> list[Dataset]:
         with self._lock:
@@ -976,8 +1007,21 @@ class DuckDBRepository:
         if row is None:
             raise KeyError(f"Dataset not found: {dataset_id}")
 
+    def bundle_epoch(self, dataset_id: str) -> int:
+        with self._lock:
+            return self._bundle_epoch.get(dataset_id, 0)
+
+    def invalidate_bundle(self, dataset_id: str) -> None:
+        with self._lock:
+            self._bundles.pop(dataset_id, None)
+            self._bundle_epoch[dataset_id] = self._bundle_epoch.get(dataset_id, 0) + 1
+
     def get_dataset_bundle(self, dataset_id: str) -> DatasetBundle:
         with self._lock:
+            cached = self._bundles.get(dataset_id)
+            if cached is not None:
+                return cached
+            epoch = self._bundle_epoch.get(dataset_id, 0)
             dataset_row = self._conn.execute(
                 """
                 SELECT id, name, source_uri, created_at, image_count, annotation_count
@@ -1074,7 +1118,31 @@ class DuckDBRepository:
             )
             for row in ann_rows
         ]
-        return DatasetBundle(dataset=dataset, images=images, annotations=annotations)
+        bundle = DatasetBundle(dataset=dataset, images=images, annotations=annotations)
+        with self._lock:
+            cached = self._bundles.get(dataset_id)
+            if cached is not None:
+                return cached
+            if self._bundle_epoch.get(dataset_id, 0) == epoch:
+                self._bundles[dataset_id] = bundle
+        return bundle
+
+    def list_view_image_ids(self, dataset_id: str, spec: ViewSpec) -> list[int]:
+        with self._lock:
+            self._require_dataset(dataset_id)
+            where_sql, params = _image_target_where(spec)
+            order_sql = _image_target_order(spec)
+            rows = self._conn.execute(
+                f"""
+                SELECT images.id
+                FROM images
+                WHERE images.dataset_id = ?
+                {where_sql}
+                {order_sql}
+                """,
+                [dataset_id, *params],
+            ).fetchall()
+        return [int(row[0]) for row in rows]
 
     def _saved_view_from_row(self, row: tuple) -> SavedView:
         spec_data = self._load_json(row[4], {})

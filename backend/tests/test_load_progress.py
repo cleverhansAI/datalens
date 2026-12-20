@@ -8,7 +8,7 @@ from app.models.schemas import DatasetCreateRequest
 from app.repositories import set_repo
 from app.repositories.duckdb_repo import DuckDBRepository
 from app.services.dataset_service import DatasetService
-from app.services.load_progress import DATASET_LOAD_STEPS, LoadProgress
+from app.services.load_progress import DATASET_LOAD_STEPS, VIEW_QUERY_STEPS, LoadProgress
 
 
 def test_load_progress_shares_counts_with_later_steps() -> None:
@@ -103,3 +103,32 @@ def test_dataset_create_reports_each_step(tmp_path: Path) -> None:
         for snapshot in seen
     )
     assert any(snapshot["measure"]["state"] == "running" for snapshot in seen)
+
+
+def test_view_query_steps_report_filter_progress() -> None:
+    emitted: list[list[dict[str, object]]] = []
+
+    def record(
+        progress: float,
+        message: str,
+        completed: int | None = None,
+        total: int | None = None,
+        step: str | None = None,
+        steps: list[dict[str, object]] | None = None,
+    ) -> None:
+        del progress, message, completed, total, step
+        assert steps is not None
+        emitted.append(steps)
+
+    tracker = LoadProgress(record)
+    tracker.define(VIEW_QUERY_STEPS)
+    tracker.update("load", 1, 1)
+    tracker.start("filter")
+    tracker.update("filter", 40, 100)
+    by_id = {str(step["id"]): step for step in tracker.steps}
+    assert by_id["load"]["state"] == "done"
+    assert by_id["filter"]["state"] == "running"
+    assert by_id["filter"]["completed"] == 40
+    assert by_id["filter"]["total"] == 100
+    assert by_id["stats"]["state"] == "pending"
+    assert emitted

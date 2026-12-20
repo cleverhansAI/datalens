@@ -215,3 +215,32 @@ def test_prediction_insert_reports_every_batch(tmp_path: Path) -> None:
     stored = repo._conn.execute("SELECT COUNT(*) FROM predictions").fetchone()
     assert stored == (6,)
     repo.close()
+
+
+def test_dataset_bundle_is_cached_until_tags_change(tmp_path: Path) -> None:
+    repo = DuckDBRepository(str(tmp_path / "cache.duckdb"))
+    dataset = repo.create_dataset(
+        name="cache",
+        source_uri="cache.json",
+        images=[
+            ImageRecord(
+                id=1,
+                file_path="/tmp/a.jpg",
+                directory_name="tmp",
+                width=10,
+                height=10,
+                aspect_ratio=1.0,
+            )
+        ],
+        annotations=[],
+    )
+    first = repo.get_dataset_bundle(dataset.id)
+    second = repo.get_dataset_bundle(dataset.id)
+    assert first is second
+    epoch = repo.bundle_epoch(dataset.id)
+    repo.set_tag(dataset.id, image_id=1, annotation_id=None, tag="keep", action="add")
+    assert repo.bundle_epoch(dataset.id) == epoch + 1
+    refreshed = repo.get_dataset_bundle(dataset.id)
+    assert refreshed is not first
+    assert refreshed.images[0].tags == ["keep"]
+    repo.close()

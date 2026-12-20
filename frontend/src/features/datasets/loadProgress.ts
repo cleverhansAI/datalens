@@ -24,7 +24,13 @@ const PRIOR_ITEMS_PER_SECOND: Record<string, number> = {
   match: 4000,
   ap: 4000,
   summarize: 1,
-  view: 1
+  view: 1,
+  load: 2,
+  filter: 40000,
+  rank: 8000,
+  stats: 2,
+  page: 2,
+  overlays: 200
 };
 
 export function recordStepSample(previous: StepSample[], completed: number, now: number): StepSample[] {

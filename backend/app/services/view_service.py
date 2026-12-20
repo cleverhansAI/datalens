@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import statistics
+import threading
 from collections import Counter
+from collections.abc import Callable
 
 from app.core.config import settings
 from app.models.schemas import (
@@ -21,7 +25,12 @@ from app.models.schemas import (
     ViewSpec,
 )
 from app.repositories import DatasetBundle, repo
+from app.services.load_progress import VIEW_QUERY_STEPS, LoadProgress
 from app.services.prediction_service import prediction_service
+
+
+class QueryCancelled(Exception):
+    pass
 
 _SMALL_OBJECT_AREA = 32.0 * 32.0
 _MEDIUM_OBJECT_AREA = 96.0 * 96.0
@@ -127,7 +136,84 @@ def _size_buckets_per_class(annotations: list[AnnotationRecord]) -> dict[str, di
     }
 
 
+def _sql_supported(spec: ViewSpec) -> bool:
+    if spec.similarity is not None:
+        return False
+    for clause in spec.filters:
+        if clause.field == "object_count":
+            continue
+        if clause.field == "tag" and clause.operator not in {"eq", "in"}:
+            return False
+        if clause.field in {
+            "directory",
+            "id",
+            "blur",
+            "brightness",
+            "avg_hue",
+            "class",
+            "area",
+            "bbox_width",
+            "bbox_height",
+            "tag",
+        } or clause.field.startswith("attr."):
+            continue
+        return False
+    return True
+
+
+def _membership_key(
+    dataset_id: str,
+    spec: ViewSpec,
+    prediction_filter: PredictionFilter | None,
+    epoch: int,
+) -> str:
+    payload = {
+        "dataset_id": dataset_id,
+        "epoch": epoch,
+        "filters": [clause.model_dump(mode="json") for clause in spec.filters],
+        "sort_by": spec.sort_by,
+        "sort_desc": spec.sort_desc,
+        "unit": spec.unit,
+        "similarity": spec.similarity.model_dump(mode="json") if spec.similarity else None,
+        "prediction_filter": prediction_filter.model_dump(mode="json") if prediction_filter else None,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+
+
 class ViewService:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._membership: dict[str, ViewResult] = {}
+        self._generation: dict[str, int] = {}
+
+    def bump_generation(self, dataset_id: str) -> int:
+        with self._lock:
+            next_generation = self._generation.get(dataset_id, 0) + 1
+            self._generation[dataset_id] = next_generation
+            return next_generation
+
+    def current_generation(self, dataset_id: str) -> int:
+        with self._lock:
+            return self._generation.get(dataset_id, 0)
+
+    def _check_cancel(
+        self,
+        dataset_id: str,
+        generation: int | None,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise QueryCancelled("View query cancelled")
+        if generation is not None and generation != self.current_generation(dataset_id):
+            raise QueryCancelled("View query cancelled")
+
+    def _bundle_epoch(self, dataset_id: str) -> int:
+        getter = getattr(repo, "bundle_epoch", None)
+        if callable(getter):
+            return int(getter(dataset_id))
+        return 0
+
     def list_saved_views(self, dataset_id: str) -> list[SavedView]:
         repo.get_dataset_bundle(dataset_id)
         return repo.list_saved_views(dataset_id)
@@ -184,11 +270,35 @@ class ViewService:
         dataset_id: str,
         spec: ViewSpec | None = None,
         *,
-        saved_view_id: str | None = None
+        saved_view_id: str | None = None,
+        progress: LoadProgress | None = None,
+        generation: int | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ViewResult:
         resolved_spec = self.resolve_spec(dataset_id, view_spec=spec, saved_view_id=saved_view_id)
+        self._check_cancel(dataset_id, generation, cancel_event)
+        cache_key = _membership_key(dataset_id, resolved_spec, None, self._bundle_epoch(dataset_id))
+        with self._lock:
+            cached = self._membership.get(cache_key)
+        if cached is not None:
+            if progress is not None:
+                progress.update("load", 1, 1)
+                progress.update("filter", 1, 1)
+            return cached
+        if progress is not None:
+            progress.start("load")
         bundle = repo.get_dataset_bundle(dataset_id)
-        return self._build_full_view(bundle, resolved_spec)
+        if progress is not None:
+            progress.update("load", 1, 1)
+            progress.start("filter")
+            progress.reserve("filter", max(len(bundle.images), 1))
+        self._check_cancel(dataset_id, generation, cancel_event)
+        view = self._build_full_view(bundle, resolved_spec, dataset_id=dataset_id)
+        if progress is not None:
+            progress.update("filter", max(len(bundle.images), 1), max(len(bundle.images), 1))
+        with self._lock:
+            self._membership[cache_key] = view
+        return view
 
     def query(
         self,
@@ -196,15 +306,79 @@ class ViewService:
         spec: ViewSpec | None = None,
         *,
         saved_view_id: str | None = None,
-        prediction_filter: PredictionFilter | None = None
+        prediction_filter: PredictionFilter | None = None,
+        progress_callback: Callable[..., None] | None = None,
+        generation: int | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ViewResult:
+        tracker = LoadProgress(progress_callback) if progress_callback is not None else None
+        if tracker is not None:
+            tracker.define(VIEW_QUERY_STEPS)
         resolved_spec = self.resolve_spec(dataset_id, view_spec=spec, saved_view_id=saved_view_id)
+        self._check_cancel(dataset_id, generation, cancel_event)
+        cache_key = _membership_key(
+            dataset_id,
+            resolved_spec,
+            prediction_filter,
+            self._bundle_epoch(dataset_id),
+        )
+        with self._lock:
+            cached = self._membership.get(cache_key)
+        if cached is None:
+            resolved_view = self._resolve_membership(
+                dataset_id,
+                resolved_spec,
+                prediction_filter,
+                tracker,
+                generation,
+                cancel_event,
+            )
+            with self._lock:
+                self._membership[cache_key] = resolved_view
+                if len(self._membership) > 32:
+                    oldest = next(iter(self._membership))
+                    if oldest != cache_key:
+                        self._membership.pop(oldest, None)
+        else:
+            resolved_view = cached
+            if tracker is not None:
+                tracker.update("load", 1, 1)
+                tracker.update("filter", 1, 1)
+                tracker.update("rank", 1, 1)
+                tracker.update("stats", 1, 1)
+        self._check_cancel(dataset_id, generation, cancel_event)
+        if tracker is not None:
+            tracker.start("page")
+        paged = self._page_view(dataset_id, resolved_view, resolved_spec, prediction_filter)
+        if tracker is not None:
+            tracker.update("page", 1, 1)
+            tracker.update("overlays", 1, 1)
+        return paged
+
+    def _resolve_membership(
+        self,
+        dataset_id: str,
+        resolved_spec: ViewSpec,
+        prediction_filter: PredictionFilter | None,
+        tracker: LoadProgress | None,
+        generation: int | None,
+        cancel_event: threading.Event | None,
+    ) -> ViewResult:
         count_filters = [clause for clause in resolved_spec.filters if clause.field == "object_count"]
         base_spec = resolved_spec.model_copy(
             update={"filters": [clause for clause in resolved_spec.filters if clause.field != "object_count"]}
         )
-        resolved_view = self.resolve(dataset_id, base_spec)
+        resolved_view = self.resolve(
+            dataset_id,
+            base_spec,
+            progress=tracker,
+            generation=generation,
+            cancel_event=cancel_event,
+        )
         if prediction_filter is not None:
+            if tracker is not None:
+                tracker.start("rank")
+            self._check_cancel(dataset_id, generation, cancel_event)
             ordered_ids = prediction_service.filter_image_ids(
                 dataset_id,
                 [image.id for image in resolved_view.images],
@@ -212,6 +386,10 @@ class ViewService:
             )
             if ordered_ids is not None:
                 resolved_view = self._restrict_view(resolved_view, ordered_ids, resolved_spec)
+            if tracker is not None:
+                tracker.update("rank", 1, 1)
+        elif tracker is not None:
+            tracker.update("rank", 0, 0)
         if count_filters:
             bins = resolved_view.objects_per_image
             mean = resolved_view.objects_per_image_mean
@@ -222,6 +400,18 @@ class ViewService:
                 count_filters
             )
             resolved_view = self._assemble_view(images, annotations, bins=bins, mean=mean, median=median)
+        if tracker is not None:
+            tracker.start("stats")
+            tracker.update("stats", 1, 1)
+        return resolved_view
+
+    def _page_view(
+        self,
+        dataset_id: str,
+        resolved_view: ViewResult,
+        resolved_spec: ViewSpec,
+        prediction_filter: PredictionFilter | None,
+    ) -> ViewResult:
         page_size = max(1, min(resolved_spec.page_size, settings.max_page_size))
         page_start = max(resolved_spec.page - 1, 0) * page_size
         page_end = page_start + page_size
@@ -270,12 +460,35 @@ class ViewService:
         bins, mean, median = _objects_per_image_summary(images, annotations)
         return self._assemble_view(images, annotations, bins=bins, mean=mean, median=median)
 
-    def _build_full_view(self, bundle: DatasetBundle, spec: ViewSpec) -> ViewResult:
+    def _sql_image_ids(self, dataset_id: str | None, spec: ViewSpec) -> list[int] | None:
+        if dataset_id is None or not _sql_supported(spec):
+            return None
+        getter = getattr(repo, "list_view_image_ids", None)
+        if not callable(getter):
+            return None
+        sql_spec = spec.model_copy(
+            update={"filters": [clause for clause in spec.filters if clause.field != "object_count"]}
+        )
+        try:
+            return list(getter(dataset_id, sql_spec))
+        except Exception:
+            return None
+
+    def _build_full_view(
+        self,
+        bundle: DatasetBundle,
+        spec: ViewSpec,
+        dataset_id: str | None = None,
+    ) -> ViewResult:
         image_by_id = {img.id: img for img in bundle.images}
         image_filters = self._image_filters(spec.filters)
         annotation_filters = self._annotation_filters(spec.filters)
+        sql_ids = self._sql_image_ids(dataset_id, spec)
 
-        filtered_images = self._filter_images(bundle.images, image_filters)
+        if sql_ids is not None:
+            filtered_images = [image_by_id[image_id] for image_id in sql_ids if image_id in image_by_id]
+        else:
+            filtered_images = self._filter_images(bundle.images, image_filters)
         filtered_image_ids = {img.id for img in filtered_images}
 
         if annotation_filters:
@@ -288,8 +501,12 @@ class ViewService:
             annotations = [ann for ann in bundle.annotations if ann.image_id in image_ids]
 
         images = [image_by_id[i] for i in image_ids if i in image_by_id]
-        images, annotations = self._filter_by_tags(images, annotations, spec.filters)
-        images = self._sort_images(images, spec.sort_by, spec.sort_desc)
+        if sql_ids is None:
+            images, annotations = self._filter_by_tags(images, annotations, spec.filters)
+            images = self._sort_images(images, spec.sort_by, spec.sort_desc)
+        else:
+            rank = {image_id: index for index, image_id in enumerate(sql_ids)}
+            images.sort(key=lambda image: rank.get(image.id, len(rank)))
         images, annotations = self._apply_similarity(images, annotations, spec)
         bins, mean, median = _objects_per_image_summary(images, annotations)
         count_filters = [clause for clause in spec.filters if clause.field == "object_count"]

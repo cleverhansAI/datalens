@@ -33,6 +33,7 @@ class ProjectStore:
         self.data_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._connections: dict[str, DuckDBRepository] = {}
+        self._public_bundles: dict[str, tuple[int, object]] = {}
         self._catalog = self._read_catalog()
 
     def close(self) -> None:
@@ -40,6 +41,7 @@ class ProjectStore:
             for repository in self._connections.values():
                 repository.close()
             self._connections.clear()
+            self._public_bundles.clear()
 
     def embedding_dir(self, dataset_id: str) -> Path:
         path = self._dataset_dir(dataset_id) / "embeddings"
@@ -71,6 +73,7 @@ class ProjectStore:
             progress_callback=progress_callback,
             dataset_id=dataset_id
         )
+        self._public_bundles.pop(dataset_id, None)
         entry = self._entry_from_dataset(dataset, image_root="", fingerprint=None)
         with self._lock:
             self._catalog["datasets"] = [
@@ -121,9 +124,23 @@ class ProjectStore:
                 return
 
     def get_dataset_bundle(self, dataset_id: str):
-        bundle = self._open(dataset_id).get_dataset_bundle(dataset_id)
+        repository = self._open(dataset_id)
+        epoch = repository.bundle_epoch(dataset_id)
+        cached = self._public_bundles.get(dataset_id)
+        if cached is not None and cached[0] == epoch:
+            return cached[1]
+        bundle = repository.get_dataset_bundle(dataset_id)
         images = [self._public_image(image) for image in bundle.images]
-        return type(bundle)(dataset=bundle.dataset, images=images, annotations=bundle.annotations)
+        public_bundle = type(bundle)(dataset=bundle.dataset, images=images, annotations=bundle.annotations)
+        self._public_bundles[dataset_id] = (repository.bundle_epoch(dataset_id), public_bundle)
+        return public_bundle
+
+    def bundle_epoch(self, dataset_id: str) -> int:
+        return self._open(dataset_id).bundle_epoch(dataset_id)
+
+    def list_view_image_ids(self, dataset_id: str, spec: ViewSpec) -> list[int]:
+        self._require_dataset(dataset_id)
+        return self._open(dataset_id).list_view_image_ids(dataset_id, spec)
 
     def set_tag(
         self,
@@ -142,10 +159,12 @@ class ProjectStore:
             tag=tag,
             action=action
         )
+        self._public_bundles.pop(dataset_id, None)
 
     def delete_tag(self, dataset_id: str, tag: str) -> None:
         self._require_dataset(dataset_id)
         self._open(dataset_id).delete_tag(dataset_id, tag)
+        self._public_bundles.pop(dataset_id, None)
 
     def update_image_appearance(
         self,
@@ -154,6 +173,7 @@ class ProjectStore:
     ) -> None:
         self._require_dataset(dataset_id)
         self._open(dataset_id).update_image_appearance(dataset_id, rows)
+        self._public_bundles.pop(dataset_id, None)
 
     def list_image_targets(self, dataset_id: str, spec: ViewSpec) -> list[tuple[int, str]]:
         self._require_dataset(dataset_id)

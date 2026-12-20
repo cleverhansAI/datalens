@@ -14,7 +14,13 @@ import {
 } from "@/features/datasets/loadProgress";
 import type { TaskStatus } from "@/lib/api";
 
-export function MetricProgress({ task }: { task: TaskStatus }) {
+export function MetricProgress({
+  task,
+  title = "Calculating metrics"
+}: {
+  task: TaskStatus;
+  title?: string;
+}) {
   const [now, setNow] = useState(() => Date.now());
   const samplesRef = useRef<Record<string, StepSample[]>>({});
   const calculating = task.state === "queued" || task.state === "running";
@@ -53,7 +59,7 @@ export function MetricProgress({ task }: { task: TaskStatus }) {
     <div className="sticky top-0 z-30 rounded-xl border border-cyan-900/80 bg-slate-950 p-3 shadow-[0_16px_40px_rgba(2,6,23,0.9)]">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Calculating metrics</p>
+          <p className="text-xs uppercase tracking-[0.16em] text-slate-500">{title}</p>
           <p className="mt-1 text-sm text-slate-100">{failed ? task.message || "Could not calculate metrics." : current}</p>
         </div>
         <p className="shrink-0 text-right font-mono text-xs tabular-nums text-slate-300">{eta}</p>

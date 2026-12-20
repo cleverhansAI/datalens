@@ -16,6 +16,13 @@ import {
 import { BrandMark } from "@/components/BrandMark";
 import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
+import {
+  canEvaluateLocally,
+  emptyCatalog,
+  optimisticViewFromCatalog,
+  rememberView,
+  viewCacheKey
+} from "@/features/gallery/viewCatalog";
 import { StatsPanels } from "@/features/dashboards/StatsPanels";
 import { EmbeddingMap } from "@/features/embeddings/EmbeddingMap";
 import { MetricProgress } from "@/features/predictions/MetricProgress";
@@ -68,6 +75,13 @@ export default function HomePage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<string>("");
   const [view, setView] = useState<ViewResult | null>(null);
+  const [statsView, setStatsView] = useState<ViewResult | null>(null);
+  const [viewOptimistic, setViewOptimistic] = useState(false);
+  const [viewTask, setViewTask] = useState<ApiTaskStatus | null>(null);
+  const [showViewProgress, setShowViewProgress] = useState(false);
+  const catalogRef = useRef(emptyCatalog());
+  const viewCacheRef = useRef(new Map<string, ViewResult>());
+  const prefetchRef = useRef<{ generation: number; page: number; result: ViewResult } | null>(null);
   const [embeddingGallery, setEmbeddingGallery] = useState<ViewResult | null>(null);
   const [embeddingGalleryLoading, setEmbeddingGalleryLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -263,6 +277,12 @@ export default function HomePage() {
     setBboxWidthRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setBboxHeightRange({ min: 0, max: FALLBACK_BBOX_LIMIT });
     setView(null);
+    setStatsView(null);
+    setViewOptimistic(false);
+    setViewTask(null);
+    catalogRef.current = emptyCatalog();
+    viewCacheRef.current = new Map();
+    prefetchRef.current = null;
     setImageStats(null);
     setObjectStats(null);
     setSavedViews([]);
@@ -579,7 +599,15 @@ export default function HomePage() {
     }
     try {
       await api.updateTag(datasetId, imageId, tag, action, annotationId);
-      setView((current) => retagView(current, imageId, annotationId, tag, action));
+      viewCacheRef.current = new Map();
+      setView((current) => {
+        const next = retagView(current, imageId, annotationId, tag, action);
+        if (next) {
+          rememberView(catalogRef.current, next);
+        }
+        return next;
+      });
+      setStatsView((current) => retagView(current, imageId, annotationId, tag, action));
       const nextStats = await api.imageStats(datasetId);
       setImageStats(nextStats);
     } catch (error) {
@@ -759,18 +787,63 @@ export default function HomePage() {
     galleryAbortRef.current = controller;
     const signal = controller.signal;
     galleryPageRef.current = 1;
+    prefetchRef.current = null;
     setLoadingMore(false);
     setLoading(true);
     setMessage("Loading current view...");
+    const cacheKey = viewCacheKey(datasetId, currentViewSpec, predictionFilter);
+    const cachedView = viewCacheRef.current.get(cacheKey);
+    if (cachedView) {
+      setView(cachedView);
+      setStatsView(cachedView);
+      setViewOptimistic(false);
+    } else if (canEvaluateLocally(currentViewSpec, predictionFilter)) {
+      const optimistic = optimisticViewFromCatalog(catalogRef.current, currentViewSpec, GALLERY_PAGE_SIZE);
+      if (optimistic && (optimistic.images.length > 0 || optimistic.annotations.length > 0)) {
+        setView(optimistic);
+        setViewOptimistic(true);
+      } else {
+        setView(optimistic);
+        setViewOptimistic(true);
+      }
+    } else {
+      setViewOptimistic(true);
+    }
+    const progressTimer = window.setTimeout(() => {
+      if (generation === viewGenerationRef.current) {
+        setShowViewProgress(true);
+      }
+    }, 300);
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const viewPromise = api.queryView(
+          const started = await api.queryViewAsync(
             datasetId,
             buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
             signal
           );
-          let resumed = false;
+          if (predictionFilter && requestKey) {
+            const metricStarted = await api.predictionSummaryAsync(datasetId, {
+              run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
+              score_threshold: predictionFilter.score_threshold,
+              iou_threshold: predictionFilter.iou_threshold,
+              ignored_classes: predictionFilter.ignored_classes,
+              class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
+              class_names: predictionFilter.classes,
+              min_width: predictionFilter.min_width,
+              max_width: predictionFilter.max_width,
+              min_height: predictionFilter.min_height,
+              max_height: predictionFilter.max_height,
+              view: currentViewSpec
+            }, signal);
+            if (generation === viewGenerationRef.current && metricEpoch === metricEpochRef.current && !signal.aborted) {
+              rememberMetricTask(requestKey, metricStarted.task_id);
+              setMetricTask(metricStarted);
+              if (metricStarted.state === "done" && metricStarted.result) {
+                setPredictionSummary(metricStarted.result as PredictionSummary);
+              }
+            }
+          }
           if (savedTaskId && requestKey) {
             try {
               const saved = await api.taskStatus(savedTaskId);
@@ -779,7 +852,6 @@ export default function HomePage() {
                 if (saved.state === "done" && saved.result) {
                   setPredictionSummary(saved.result as PredictionSummary);
                 }
-                resumed = true;
               }
             } catch (error) {
               if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
@@ -787,41 +859,55 @@ export default function HomePage() {
               }
             }
           }
-          const result = await viewPromise;
           if (generation !== viewGenerationRef.current || signal.aborted) {
             return;
           }
+          setViewTask(started);
+          let finished = started;
+          while (finished.state !== "done" && finished.state !== "failed") {
+            await new Promise((resolve) => window.setTimeout(resolve, 200));
+            if (generation !== viewGenerationRef.current || signal.aborted) {
+              return;
+            }
+            finished = await api.taskStatus(started.task_id);
+            if (generation !== viewGenerationRef.current || signal.aborted) {
+              return;
+            }
+            setViewTask(finished);
+          }
+          if (generation !== viewGenerationRef.current || signal.aborted) {
+            return;
+          }
+          setViewTask(finished);
+          if (finished.state === "failed" || !finished.result) {
+            throw new Error(finished.message || "Could not load the current view.");
+          }
+          const result = finished.result as ViewResult;
+          rememberView(catalogRef.current, result);
+          viewCacheRef.current.set(cacheKey, result);
           setView(result);
+          setStatsView(result);
+          setViewOptimistic(false);
           setLoading(false);
+          setShowViewProgress(false);
           setMessage(`Loaded ${result.total} images and ${result.total_annotations} annotations in the current view`);
+          const loadedCount = result.unit === "object" ? result.annotations.length : result.images.length;
+          const totalCount = result.unit === "object" ? result.total_annotations : result.total;
+          if (loadedCount < totalCount) {
+            void api.queryView(
+              datasetId,
+              buildViewRequest({ ...currentViewSpec, page: 2, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
+              signal
+            ).then((page) => {
+              if (generation === viewGenerationRef.current && !signal.aborted) {
+                prefetchRef.current = { generation, page: 2, result: page };
+                rememberView(catalogRef.current, page);
+              }
+            }).catch(() => undefined);
+          }
           if (!predictionFilter || !requestKey) {
             setPredictionSummary(null);
             setMetricTask(null);
-            return;
-          }
-          if (resumed) {
-            return;
-          }
-          const task = await api.predictionSummaryAsync(datasetId, {
-            run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
-            score_threshold: predictionFilter.score_threshold,
-            iou_threshold: predictionFilter.iou_threshold,
-            ignored_classes: predictionFilter.ignored_classes,
-            class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
-            class_names: predictionFilter.classes,
-            min_width: predictionFilter.min_width,
-            max_width: predictionFilter.max_width,
-            min_height: predictionFilter.min_height,
-            max_height: predictionFilter.max_height,
-            view: currentViewSpec
-          }, signal);
-          if (generation !== viewGenerationRef.current || metricEpoch !== metricEpochRef.current || signal.aborted) {
-            return;
-          }
-          rememberMetricTask(requestKey, task.task_id);
-          setMetricTask(task);
-          if (task.state === "done" && task.result) {
-            setPredictionSummary(task.result as PredictionSummary);
           }
         } catch (error) {
           if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
@@ -831,12 +917,14 @@ export default function HomePage() {
         } finally {
           if (generation === viewGenerationRef.current && !signal.aborted) {
             setLoading(false);
+            setShowViewProgress(false);
           }
         }
       })();
     }, 150);
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(progressTimer);
       controller.abort();
     };
   }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter, sessionReady, viewReloadTick]);
@@ -931,16 +1019,44 @@ export default function HomePage() {
     const nextPage = galleryPageRef.current + 1;
     setLoadingMore(true);
     try {
-      const result = await api.queryView(
-        datasetId,
-        buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
-        signal
-      );
+      const prefetched = prefetchRef.current;
+      const result = prefetched && prefetched.generation === generation && prefetched.page === nextPage
+        ? prefetched.result
+        : await api.queryView(
+            datasetId,
+            buildViewRequest({ ...currentViewSpec, page: nextPage, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
+            signal
+          );
       if (generation !== viewGenerationRef.current || signal.aborted) {
         return;
       }
+      if (prefetched && prefetched.page === nextPage) {
+        prefetchRef.current = null;
+      }
       galleryPageRef.current = nextPage;
-      setView((current) => (current ? appendGalleryPage(current, result) : result));
+      rememberView(catalogRef.current, result);
+      setView((current) => {
+        const merged = current ? appendGalleryPage(current, result) : result;
+        viewCacheRef.current.set(viewCacheKey(datasetId, currentViewSpec, predictionFilter), merged);
+        return merged;
+      });
+      const loadedAfter = (view.unit === "object" ? view.annotations.length : view.images.length) + (
+        view.unit === "object" ? result.annotations.length : result.images.length
+      );
+      const totalAfter = view.unit === "object" ? view.total_annotations : view.total;
+      if (loadedAfter < totalAfter) {
+        const upcoming = nextPage + 1;
+        void api.queryView(
+          datasetId,
+          buildViewRequest({ ...currentViewSpec, page: upcoming, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
+          signal
+        ).then((page) => {
+          if (generation === viewGenerationRef.current && !signal.aborted) {
+            prefetchRef.current = { generation, page: upcoming, result: page };
+            rememberView(catalogRef.current, page);
+          }
+        }).catch(() => undefined);
+      }
     } catch (error) {
       if (generation === viewGenerationRef.current && !signal.aborted && !isAbortError(error)) {
         setMessage(String(error));
@@ -1268,6 +1384,7 @@ export default function HomePage() {
         if (signal.aborted || requestId !== embeddingGalleryRequestRef.current) {
           return;
         }
+        rememberView(catalogRef.current, page);
         setEmbeddingGallery(mergeEmbeddingGalleryPage(null, page));
       } catch (error) {
         if (!signal.aborted && requestId === embeddingGalleryRequestRef.current && !isAbortError(error)) {
@@ -2249,10 +2366,14 @@ export default function HomePage() {
         <SidebarResizeHandle workspaceRef={workspaceRef} width={sidebarWidth} onWidthChange={updateSidebarWidth} />
 
         <div className="min-w-0 space-y-4 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
+          {showViewProgress && viewTask && viewTask.state !== "done" ? (
+            <MetricProgress task={viewTask} title="Loading view" />
+          ) : null}
           {metricTask && metricTask.state !== "done" ? <MetricProgress task={metricTask} /> : null}
           <section>
             <StatsPanels
-              view={showEmbeddingGallery ? embeddingGallery ?? view : view}
+              view={showEmbeddingGallery ? embeddingGallery ?? statsView ?? view : statsView ?? view}
+              updating={loading && !showEmbeddingGallery}
               selectedClasses={classFilter}
               onClassToggle={toggleClassFilter}
               onClearClassSelection={() => setClassFilter([])}
@@ -2336,6 +2457,7 @@ export default function HomePage() {
             <Board
               view={showEmbeddingGallery ? embeddingGallery : view}
               loading={showEmbeddingGallery ? embeddingGalleryLoading : loading}
+              optimistic={!showEmbeddingGallery && viewOptimistic}
               density={density}
               loadingMore={loadingMore}
               onLoadMore={() => void loadMoreImages()}

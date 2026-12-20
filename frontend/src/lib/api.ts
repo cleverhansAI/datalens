@@ -415,6 +415,8 @@ export const api = {
     }),
   queryView: (datasetId: string, payload: ViewQueryRequest | ViewSpec, signal?: AbortSignal) =>
     request<ViewResult>(`/views/${datasetId}/query`, { method: "POST", body: JSON.stringify(payload), signal }),
+  queryViewAsync: (datasetId: string, payload: ViewQueryRequest | ViewSpec, signal?: AbortSignal) =>
+    request<TaskStatus>(`/views/${datasetId}/query/async`, { method: "POST", body: JSON.stringify(payload), signal }),
   listSavedViews: (datasetId: string) => request<SavedView[]>(`/views/${datasetId}/saved`),
   createSavedView: (datasetId: string, payload: SavedViewCreateRequest) =>
     request<SavedView>(`/views/${datasetId}/saved`, { method: "POST", body: JSON.stringify(payload) }),
@@ -499,6 +501,18 @@ export const api = {
     }),
   deleteEmbeddingRun: (runId: string) => request<{ ok: boolean }>(`/embeddings/${runId}`, { method: "DELETE" }),
   taskStatus: (taskId: string) => request<TaskStatus>(`/tasks/${taskId}`),
+  waitForTask: async (taskId: string, signal?: AbortSignal) => {
+    while (true) {
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const status = await request<TaskStatus>(`/tasks/${taskId}`, { signal });
+      if (status.state === "done" || status.state === "failed") {
+        return status;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 200));
+    }
+  },
   projection: (runId: string, method: "pca" | "umap" = "pca") =>
     request<EmbeddingProjection>(`/embeddings/projection/${runId}?method=${method}`),
   updateTag: (datasetId: string, imageId: number, tag: string, action: "add" | "remove", annotationId?: number | null) =>
@@ -522,10 +536,13 @@ export const api = {
     const query = path ? `?path=${encodeURIComponent(path)}` : "";
     return request<BrowseResult>(`/files/browse${query}`);
   },
-  imageUrl: (filePath: string, crop?: [number, number, number, number]) => {
+  imageUrl: (filePath: string, crop?: [number, number, number, number], width?: number) => {
     const params = new URLSearchParams({ path: filePath });
     if (crop) {
       params.set("crop", crop.join(","));
+    }
+    if (width) {
+      params.set("w", String(width));
     }
     return `${API}/media/image?${params.toString()}`;
   }

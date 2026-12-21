@@ -3,7 +3,6 @@ from fastapi import APIRouter, HTTPException
 from app.models.schemas import PredictionLoadRequest, PredictionSummaryRequest
 from app.services.prediction_service import prediction_service
 from app.services.task_service import task_service
-from app.services.view_service import QueryCancelled
 
 router = APIRouter(prefix="/datasets", tags=["predictions"])
 
@@ -45,17 +44,7 @@ def prediction_summary(dataset_id: str, request: PredictionSummaryRequest):
 
 @router.post("/{dataset_id}/predictions/summary/async")
 def prediction_summary_async(dataset_id: str, request: PredictionSummaryRequest):
-    def job(progress_callback):
-        try:
-            return prediction_service.summary(
-                dataset_id,
-                request,
-                progress_callback=progress_callback,
-            ).model_dump(mode="json")
-        except QueryCancelled as exc:
-            raise RuntimeError(str(exc)) from exc
-
-    return task_service.create_task(job)
+    return prediction_service.enqueue_summary(dataset_id, request)
 
 
 @router.delete("/{dataset_id}/predictions/{run_id}")

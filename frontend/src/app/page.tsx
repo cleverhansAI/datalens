@@ -745,6 +745,19 @@ export default function HomePage() {
   predictionSettingsRef.current = predictionSettings;
   const datasetIdRef = useRef(datasetId);
   datasetIdRef.current = datasetId;
+  const metricKey = useMemo(
+    () => (datasetId && predictionFilter ? metricRequestKey(datasetId, predictionFilter, currentViewSpec) : null),
+    [currentViewSpec, datasetId, predictionFilter]
+  );
+  const metricRequestRef = useRef<{
+    datasetId: string;
+    predictionFilter: PredictionFilter;
+    currentViewSpec: ViewSpec;
+    metricKey: string;
+  } | null>(null);
+  metricRequestRef.current = datasetId && predictionFilter && metricKey
+    ? { datasetId, predictionFilter, currentViewSpec, metricKey }
+    : null;
 
   const buildViewRequest = useCallback(
     (spec: ViewSpec, filter: PredictionFilter | null): ViewQueryRequest | ViewSpec => {
@@ -777,12 +790,6 @@ export default function HomePage() {
       return;
     }
     const generation = ++viewGenerationRef.current;
-    const metricEpoch = ++metricEpochRef.current;
-    const requestKey = predictionFilter ? metricRequestKey(datasetId, predictionFilter, currentViewSpec) : null;
-    const savedTaskId = requestKey ? readMetricTask(requestKey) : null;
-    if (!savedTaskId) {
-      setMetricTask(null);
-    }
     galleryAbortRef.current?.abort();
     const controller = new AbortController();
     galleryAbortRef.current = controller;
@@ -823,43 +830,6 @@ export default function HomePage() {
             buildViewRequest({ ...currentViewSpec, page: 1, page_size: GALLERY_PAGE_SIZE }, predictionFilter),
             signal
           );
-          if (predictionFilter && requestKey) {
-            const metricStarted = await api.predictionSummaryAsync(datasetId, {
-              run_ids: predictionFilter.visible_run_ids.length > 0 ? predictionFilter.visible_run_ids : [predictionFilter.active_run_id],
-              score_threshold: predictionFilter.score_threshold,
-              iou_threshold: predictionFilter.iou_threshold,
-              ignored_classes: predictionFilter.ignored_classes,
-              class_name: predictionFilter.classes.length === 1 ? predictionFilter.classes[0] : null,
-              class_names: predictionFilter.classes,
-              min_width: predictionFilter.min_width,
-              max_width: predictionFilter.max_width,
-              min_height: predictionFilter.min_height,
-              max_height: predictionFilter.max_height,
-              view: currentViewSpec
-            }, signal);
-            if (generation === viewGenerationRef.current && metricEpoch === metricEpochRef.current && !signal.aborted) {
-              rememberMetricTask(requestKey, metricStarted.task_id);
-              setMetricTask(metricStarted);
-              if (metricStarted.state === "done" && metricStarted.result) {
-                setPredictionSummary(metricStarted.result as PredictionSummary);
-              }
-            }
-          }
-          if (savedTaskId && requestKey) {
-            try {
-              const saved = await api.taskStatus(savedTaskId);
-              if (generation === viewGenerationRef.current && metricEpoch === metricEpochRef.current && !signal.aborted && saved.state !== "failed") {
-                setMetricTask(saved);
-                if (saved.state === "done" && saved.result) {
-                  setPredictionSummary(saved.result as PredictionSummary);
-                }
-              }
-            } catch (error) {
-              if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
-                return;
-              }
-            }
-          }
           if (generation !== viewGenerationRef.current || signal.aborted) {
             return;
           }
@@ -906,10 +876,6 @@ export default function HomePage() {
               }
             }).catch(() => undefined);
           }
-          if (!predictionFilter || !requestKey) {
-            setPredictionSummary(null);
-            setMetricTask(null);
-          }
         } catch (error) {
           if (generation !== viewGenerationRef.current || signal.aborted || isAbortError(error)) {
             return;
@@ -929,6 +895,78 @@ export default function HomePage() {
       controller.abort();
     };
   }, [buildViewRequest, currentViewSpec, datasetId, predictionFilter, sessionReady, viewReloadTick]);
+
+  useEffect(() => {
+    if (!sessionReady) {
+      return;
+    }
+    const request = metricRequestRef.current;
+    if (!request) {
+      setPredictionSummary(null);
+      setMetricTask(null);
+      return;
+    }
+    const epoch = ++metricEpochRef.current;
+    const { datasetId: requestDatasetId, predictionFilter: requestFilter, currentViewSpec: requestView, metricKey: requestKey } = request;
+    let cancelled = false;
+
+    async function loadMetrics() {
+      const savedTaskId = readMetricTask(requestKey);
+      if (savedTaskId) {
+        try {
+          const saved = await api.taskStatus(savedTaskId);
+          if (cancelled || epoch !== metricEpochRef.current) {
+            return;
+          }
+          if (saved.state === "done" && saved.result) {
+            setMetricTask(saved);
+            setPredictionSummary(saved.result as PredictionSummary);
+            return;
+          }
+          if (saved.state === "queued" || saved.state === "running") {
+            setMetricTask(saved);
+            return;
+          }
+        } catch (error) {
+          if (cancelled || epoch !== metricEpochRef.current || isAbortError(error)) {
+            return;
+          }
+        }
+      }
+      try {
+        const metricStarted = await api.predictionSummaryAsync(requestDatasetId, {
+          run_ids: requestFilter.visible_run_ids.length > 0 ? requestFilter.visible_run_ids : [requestFilter.active_run_id],
+          score_threshold: requestFilter.score_threshold,
+          iou_threshold: requestFilter.iou_threshold,
+          ignored_classes: requestFilter.ignored_classes,
+          class_name: requestFilter.classes.length === 1 ? requestFilter.classes[0] : null,
+          class_names: requestFilter.classes,
+          min_width: requestFilter.min_width,
+          max_width: requestFilter.max_width,
+          min_height: requestFilter.min_height,
+          max_height: requestFilter.max_height,
+          view: requestView
+        });
+        if (cancelled || epoch !== metricEpochRef.current) {
+          return;
+        }
+        rememberMetricTask(requestKey, metricStarted.task_id);
+        setMetricTask(metricStarted);
+        if (metricStarted.state === "done" && metricStarted.result) {
+          setPredictionSummary(metricStarted.result as PredictionSummary);
+        }
+      } catch (error) {
+        if (!cancelled && epoch === metricEpochRef.current && !isAbortError(error)) {
+          setMessage(String(error));
+        }
+      }
+    }
+
+    void loadMetrics();
+    return () => {
+      cancelled = true;
+    };
+  }, [metricKey, sessionReady]);
 
   const metricTaskId = metricTask && (metricTask.state === "queued" || metricTask.state === "running")
     ? metricTask.task_id

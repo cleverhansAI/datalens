@@ -48,6 +48,7 @@ from app.services.load_progress import LoadProgress
 class PredictionService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._job_lock = threading.Lock()
         self._boxes: dict[tuple[str, str], list[Box]] = {}
         self._ground_truth: dict[str, list[Box]] = {}
         self._image_ids: dict[str, set[int]] = {}
@@ -56,6 +57,61 @@ class PredictionService:
         self._ap: dict[
             tuple[str, str, tuple[str, ...]], dict[str, tuple[float | None, float | None]]
         ] = {}
+        self._compute_locks: dict[tuple, threading.Lock] = {}
+        self._metric_generation: dict[str, int] = {}
+        self._metric_scope: dict[str, str] = {}
+        self._summary_tasks: dict[tuple[str, str], str] = {}
+
+    def current_metric_generation(self, dataset_id: str) -> int:
+        with self._job_lock:
+            return self._metric_generation.get(dataset_id, 0)
+
+    def enqueue_summary(self, dataset_id: str, request: PredictionSummaryRequest):
+        from app.services.task_service import task_service
+
+        identity = (dataset_id, _summary_identity(dataset_id, request))
+        scope = _metric_scope_key(dataset_id, request)
+        with self._job_lock:
+            existing_id = self._summary_tasks.get(identity)
+            if existing_id is not None:
+                try:
+                    existing = task_service.get_task(existing_id)
+                except KeyError:
+                    existing = None
+                if existing is not None and existing.state != "failed":
+                    return existing
+            generation = self._generation_for_scope(dataset_id, scope)
+
+            def job(progress_callback):
+                from app.services.view_service import QueryCancelled
+
+                try:
+                    return self.summary(
+                        dataset_id,
+                        request,
+                        progress_callback=progress_callback,
+                        generation=generation,
+                    ).model_dump(mode="json")
+                except QueryCancelled as exc:
+                    raise RuntimeError(str(exc)) from exc
+
+            task = task_service.create_task(job)
+            self._summary_tasks[identity] = task.task_id
+            return task
+
+    def _generation_for_scope(self, dataset_id: str, scope: str) -> int:
+        if self._metric_scope.get(dataset_id) != scope:
+            self._metric_scope[dataset_id] = scope
+            self._metric_generation[dataset_id] = self._metric_generation.get(dataset_id, 0) + 1
+        return self._metric_generation.get(dataset_id, 0)
+
+    def _compute_lock(self, key: tuple) -> threading.Lock:
+        with self._lock:
+            lock = self._compute_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._compute_locks[key] = lock
+            return lock
 
     def load(
         self,
@@ -109,6 +165,7 @@ class PredictionService:
         dataset_id: str,
         request: PredictionSummaryRequest,
         progress_callback: Callable[..., None] | None = None,
+        generation: int | None = None,
     ) -> PredictionSummary:
         tracker = LoadProgress(progress_callback)
         tracker.define(
@@ -121,13 +178,14 @@ class PredictionService:
                 ("summarize", "Summarizing metrics"),
             ]
         )
-        from app.services.view_service import QueryCancelled, view_service
+        from app.services.view_service import QueryCancelled
 
-        generation = view_service.current_generation(dataset_id)
+        expected = self.current_metric_generation(dataset_id) if generation is None else generation
 
         def check_cancel() -> None:
-            if generation != view_service.current_generation(dataset_id):
+            if expected != self.current_metric_generation(dataset_id):
                 raise QueryCancelled("Metric calculation cancelled")
+
         runs = self.list_runs(dataset_id)
         by_id = {run.id: run for run in runs}
         selected = request.run_ids or [run.id for run in runs]
@@ -146,6 +204,7 @@ class PredictionService:
         notes: list[str] = []
 
         def report_ap(done: int, total: int) -> None:
+            check_cancel()
             tracker.update("ap", done, total)
 
         for run_id in selected:
@@ -159,6 +218,7 @@ class PredictionService:
                 request.iou_threshold,
                 ignored,
                 tracker=tracker,
+                check_cancel=check_cancel,
             )
             if image_ids is not None:
                 matches = {
@@ -179,7 +239,13 @@ class PredictionService:
                     on_progress=report_ap,
                 )
             else:
-                ap_by_class = self._ap_for(dataset_id, run_id, ignored, on_progress=report_ap)
+                ap_by_class = self._ap_for(
+                    dataset_id,
+                    run_id,
+                    ignored,
+                    on_progress=report_ap,
+                    check_cancel=check_cancel,
+                )
             tracker.start("summarize")
             size = _size_window(request)
             selected_classes = _selected_classes(request)
@@ -529,42 +595,63 @@ class PredictionService:
         iou_threshold: float,
         ignored: set[str],
         tracker: LoadProgress | None = None,
+        check_cancel: Callable[[], None] | None = None,
     ) -> dict[int, ImageEval]:
         key = (dataset_id, run_id, round(float(iou_threshold), 4), tuple(sorted(ignored)))
+        cached = self._cached_matches(key, tracker)
+        if cached is not None:
+            return cached
+        with self._compute_lock(("match", *key)):
+            cached = self._cached_matches(key, tracker)
+            if cached is not None:
+                return cached
+            if check_cancel is not None:
+                check_cancel()
+            if tracker is not None:
+                tracker.start("load_gt")
+            ground_truth = self._ground_truth_boxes(dataset_id)
+            if tracker is not None:
+                tracker.update("load_gt", len(ground_truth), len(ground_truth))
+                tracker.start("load_detections")
+            predictions = self._prediction_boxes(dataset_id, run_id)
+            if tracker is not None:
+                tracker.update("load_detections", len(predictions), len(predictions))
+
+            def on_match(done: int, total: int) -> None:
+                if check_cancel is not None:
+                    check_cancel()
+                if tracker is not None:
+                    tracker.update("match", done, total)
+
+            matched = match_predictions(
+                ground_truth,
+                predictions,
+                iou_threshold=iou_threshold,
+                ignored_classes=ignored,
+                on_progress=on_match,
+            )
+            if check_cancel is not None:
+                check_cancel()
+            with self._lock:
+                self._matches[key] = matched
+            return matched
+
+    def _cached_matches(
+        self,
+        key: tuple[str, str, float, tuple[str, ...]],
+        tracker: LoadProgress | None,
+    ) -> dict[int, ImageEval] | None:
         with self._lock:
             cached = self._matches.get(key)
-        if cached is not None:
-            if tracker is not None:
-                gt_count = sum(len(image.gts) for image in cached.values())
-                pred_count = sum(len(image.preds) for image in cached.values())
-                tracker.update("load_gt", gt_count, gt_count)
-                tracker.update("load_detections", pred_count, pred_count)
-                tracker.update("match", gt_count + pred_count, gt_count + pred_count)
-            return cached
+        if cached is None:
+            return None
         if tracker is not None:
-            tracker.start("load_gt")
-        ground_truth = self._ground_truth_boxes(dataset_id)
-        if tracker is not None:
-            tracker.update("load_gt", len(ground_truth), len(ground_truth))
-            tracker.start("load_detections")
-        predictions = self._prediction_boxes(dataset_id, run_id)
-        if tracker is not None:
-            tracker.update("load_detections", len(predictions), len(predictions))
-
-        def on_match(done: int, total: int) -> None:
-            if tracker is not None:
-                tracker.update("match", done, total)
-
-        matched = match_predictions(
-            ground_truth,
-            predictions,
-            iou_threshold=iou_threshold,
-            ignored_classes=ignored,
-            on_progress=on_match if tracker is not None else None,
-        )
-        with self._lock:
-            self._matches[key] = matched
-        return matched
+            gt_count = sum(len(image.gts) for image in cached.values())
+            pred_count = sum(len(image.preds) for image in cached.values())
+            tracker.update("load_gt", gt_count, gt_count)
+            tracker.update("load_detections", pred_count, pred_count)
+            tracker.update("match", gt_count + pred_count, gt_count + pred_count)
+        return cached
 
     def _ap_for(
         self,
@@ -572,24 +659,43 @@ class PredictionService:
         run_id: str,
         ignored: set[str],
         on_progress: Callable[[int, int], None] | None = None,
+        check_cancel: Callable[[], None] | None = None,
     ):
         key = (dataset_id, run_id, tuple(sorted(ignored)))
+        cached = self._cached_ap(key, on_progress)
+        if cached is not None:
+            return cached
+        with self._compute_lock(("ap", *key)):
+            cached = self._cached_ap(key, on_progress)
+            if cached is not None:
+                return cached
+            if check_cancel is not None:
+                check_cancel()
+            scores = class_average_precision(
+                self._ground_truth_boxes(dataset_id),
+                self._prediction_boxes(dataset_id, run_id),
+                ignored_classes=ignored,
+                on_progress=on_progress,
+            )
+            if check_cancel is not None:
+                check_cancel()
+            with self._lock:
+                self._ap[key] = scores
+            return scores
+
+    def _cached_ap(
+        self,
+        key: tuple[str, str, tuple[str, ...]],
+        on_progress: Callable[[int, int], None] | None,
+    ):
         with self._lock:
             cached = self._ap.get(key)
-        if cached is not None:
-            if on_progress is not None:
-                count = len(cached)
-                on_progress(count, count)
-            return cached
-        scores = class_average_precision(
-            self._ground_truth_boxes(dataset_id),
-            self._prediction_boxes(dataset_id, run_id),
-            ignored_classes=ignored,
-            on_progress=on_progress,
-        )
-        with self._lock:
-            self._ap[key] = scores
-        return scores
+        if cached is None:
+            return None
+        if on_progress is not None:
+            count = len(cached)
+            on_progress(count, count)
+        return cached
 
     def _prediction_boxes(self, dataset_id: str, run_id: str) -> list[Box]:
         key = (dataset_id, run_id)
@@ -674,6 +780,15 @@ class PredictionService:
             for key in list(self._ap):
                 if key[0] == dataset_id and (run_id is None or key[1] == run_id):
                     self._ap.pop(key, None)
+            for key in list(self._compute_locks):
+                if len(key) > 2 and key[1] == dataset_id and (run_id is None or key[2] == run_id):
+                    self._compute_locks.pop(key, None)
+        with self._job_lock:
+            self._metric_generation[dataset_id] = self._metric_generation.get(dataset_id, 0) + 1
+            self._metric_scope.pop(dataset_id, None)
+            for key in list(self._summary_tasks):
+                if key[0] == dataset_id:
+                    self._summary_tasks.pop(key, None)
 
 
 def _parse_detection_file(
@@ -858,6 +973,42 @@ def _view_limits_images(view: ViewSpec | None) -> bool:
     if view is None:
         return False
     return bool(view.filters) or view.similarity is not None
+
+
+def _metric_scope_key(dataset_id: str, request: PredictionSummaryRequest) -> str:
+    view = request.view
+    payload = {
+        "dataset_id": dataset_id,
+        "run_ids": list(request.run_ids),
+        "iou_threshold": round(float(request.iou_threshold), 4),
+        "ignored_classes": sorted(request.ignored_classes),
+        "view": None
+        if view is None or not _view_limits_images(view)
+        else {
+            "filters": [clause.model_dump(mode="json") for clause in view.filters],
+            "similarity": None
+            if view.similarity is None
+            else view.similarity.model_dump(mode="json"),
+            "unit": view.unit,
+        },
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _summary_identity(dataset_id: str, request: PredictionSummaryRequest) -> str:
+    payload = json.loads(_metric_scope_key(dataset_id, request))
+    payload.update(
+        {
+            "score_threshold": request.score_threshold,
+            "class_name": request.class_name,
+            "class_names": sorted(request.class_names),
+            "min_width": request.min_width,
+            "max_width": request.max_width,
+            "min_height": request.min_height,
+            "max_height": request.max_height,
+        }
+    )
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
 def _image_selection_active(prediction_filter: PredictionFilter) -> bool:

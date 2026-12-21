@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
+from app.main import app
 from app.models.schemas import (
     AnnotationRecord,
     FilterClause,
@@ -14,9 +19,10 @@ from app.models.schemas import (
 )
 from app.repositories import get_repo, set_repo
 from app.repositories.duckdb_repo import DuckDBRepository
+from app.services import prediction_service as prediction_module
 from app.services.detection_eval import Box, match_predictions
 from app.services.prediction_service import prediction_service
-from app.services.view_service import view_service
+from app.services.view_service import QueryCancelled, view_service
 
 
 def _use_repo(tmp_path: Path):
@@ -490,5 +496,226 @@ def test_summary_progress_skips_an_unfiltered_view(tmp_path: Path) -> None:
         assert limited.runs[0].tp == 0
         assert "current view" in limited.note
     finally:
+        repository.close()
+        _restore(previous)
+
+
+def _metric_dataset(tmp_path: Path):
+    images = [
+        ImageRecord(
+            id=1,
+            file_path="/tmp/1.jpg",
+            directory_name="cam",
+            width=100,
+            height=100,
+            aspect_ratio=1.0,
+        ),
+        ImageRecord(
+            id=2,
+            file_path="/tmp/2.jpg",
+            directory_name="other",
+            width=100,
+            height=100,
+            aspect_ratio=1.0,
+        ),
+    ]
+    annotations = [
+        AnnotationRecord(
+            id=1,
+            image_id=1,
+            class_id=1,
+            class_name="drone",
+            bbox_xywh=(0.0, 0.0, 10.0, 10.0),
+            area=100.0,
+            aspect_ratio=1.0,
+        ),
+        AnnotationRecord(
+            id=2,
+            image_id=2,
+            class_id=1,
+            class_name="drone",
+            bbox_xywh=(0.0, 0.0, 10.0, 10.0),
+            area=100.0,
+            aspect_ratio=1.0,
+        ),
+    ]
+    repository = DuckDBRepository(str(tmp_path / "metrics.duckdb"))
+    previous = get_repo()
+    set_repo(repository)
+    dataset = repository.create_dataset(
+        name="metrics",
+        source_uri=str(tmp_path / "annotations.json"),
+        images=images,
+        annotations=annotations,
+    )
+    detection_path = tmp_path / "detections.json"
+    detection_path.write_text(
+        json.dumps(
+            [
+                {"image_id": 1, "category_id": 1, "bbox": [0, 0, 10, 10], "score": 0.9},
+                {"image_id": 2, "category_id": 1, "bbox": [0, 0, 10, 10], "score": 0.8},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    run = prediction_service.load(
+        dataset.id, PredictionLoadRequest(path=str(detection_path), name="sky")
+    )
+    return repository, previous, dataset, run
+
+
+def _wait_for_task(client: TestClient, task_id: str) -> dict:
+    deadline = time.time() + 3.0
+    status = client.get(f"/api/v1/tasks/{task_id}").json()
+    while time.time() < deadline and status["state"] not in {"done", "failed"}:
+        time.sleep(0.02)
+        status = client.get(f"/api/v1/tasks/{task_id}").json()
+    return status
+
+
+def test_view_query_does_not_cancel_metric_summary(tmp_path: Path) -> None:
+    repository, previous, dataset, run = _metric_dataset(tmp_path)
+    gate = threading.Event()
+    original = prediction_service.summary
+
+    def blocked_summary(*args, **kwargs):
+        gate.wait(2.0)
+        return original(*args, **kwargs)
+
+    prediction_service.summary = blocked_summary  # type: ignore[method-assign]
+    try:
+        client = TestClient(app)
+        started = client.post(
+            f"/api/v1/datasets/{dataset.id}/predictions/summary/async",
+            json={"run_ids": [run.id], "score_threshold": 0.3, "iou_threshold": 0.5},
+        )
+        assert started.status_code == 200
+        view = client.post(
+            f"/api/v1/views/{dataset.id}/query/async",
+            json={"filters": [], "page": 1, "page_size": 1},
+        )
+        assert view.status_code == 200
+        gate.set()
+        status = _wait_for_task(client, started.json()["task_id"])
+        assert status["state"] == "done", status.get("message")
+        assert status["result"]["runs"][0]["tp"] == 2
+    finally:
+        gate.set()
+        prediction_service.summary = original  # type: ignore[method-assign]
+        repository.close()
+        _restore(previous)
+
+
+def test_identical_metric_requests_share_one_task(tmp_path: Path) -> None:
+    repository, previous, dataset, run = _metric_dataset(tmp_path)
+    gate = threading.Event()
+    original = prediction_service.summary
+
+    def blocked_summary(*args, **kwargs):
+        gate.wait(2.0)
+        return original(*args, **kwargs)
+
+    prediction_service.summary = blocked_summary  # type: ignore[method-assign]
+    try:
+        client = TestClient(app)
+        payload = {"run_ids": [run.id], "score_threshold": 0.3, "iou_threshold": 0.5}
+        first = client.post(
+            f"/api/v1/datasets/{dataset.id}/predictions/summary/async",
+            json=payload,
+        )
+        second = client.post(
+            f"/api/v1/datasets/{dataset.id}/predictions/summary/async",
+            json=payload,
+        )
+        assert first.json()["task_id"] == second.json()["task_id"]
+        gate.set()
+        status = _wait_for_task(client, first.json()["task_id"])
+        assert status["state"] == "done", status.get("message")
+    finally:
+        gate.set()
+        prediction_service.summary = original  # type: ignore[method-assign]
+        repository.close()
+        _restore(previous)
+
+
+def test_changed_metric_scope_cancels_the_previous_summary(tmp_path: Path) -> None:
+    repository, previous, dataset, run = _metric_dataset(tmp_path)
+    try:
+        request = PredictionSummaryRequest(
+            run_ids=[run.id],
+            score_threshold=0.3,
+            iou_threshold=0.5,
+        )
+        prediction_service.enqueue_summary(dataset.id, request)
+        generation = prediction_service.current_metric_generation(dataset.id)
+
+        def bump_on_progress(_progress: float, _message: str, **_kwargs) -> None:
+            with prediction_service._job_lock:
+                prediction_service._metric_generation[dataset.id] = generation + 1
+
+        try:
+            prediction_service.summary(
+                dataset.id,
+                request,
+                progress_callback=bump_on_progress,
+                generation=generation,
+            )
+        except QueryCancelled as exc:
+            assert str(exc) == "Metric calculation cancelled"
+        else:
+            raise AssertionError("a superseded metric job should cancel")
+    finally:
+        repository.close()
+        _restore(previous)
+
+
+def test_score_change_reuses_in_flight_average_precision(tmp_path: Path) -> None:
+    repository, previous, dataset, run = _metric_dataset(tmp_path)
+    calls = {"count": 0}
+    original = prediction_module.class_average_precision
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_ap(*args, **kwargs):
+        calls["count"] += 1
+        started.set()
+        release.wait(2.0)
+        return original(*args, **kwargs)
+
+    prediction_module.class_average_precision = slow_ap
+    results: list[object] = []
+    errors: list[BaseException] = []
+
+    def run_summary(score: float) -> None:
+        try:
+            results.append(
+                prediction_service.summary(
+                    dataset.id,
+                    PredictionSummaryRequest(
+                        run_ids=[run.id],
+                        score_threshold=score,
+                        iou_threshold=0.5,
+                    ),
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        first = threading.Thread(target=run_summary, args=(0.3,))
+        second = threading.Thread(target=run_summary, args=(0.5,))
+        first.start()
+        assert started.wait(2.0)
+        second.start()
+        time.sleep(0.05)
+        release.set()
+        first.join(2.0)
+        second.join(2.0)
+        assert errors == []
+        assert len(results) == 2
+        assert calls["count"] == 1
+    finally:
+        release.set()
+        prediction_module.class_average_precision = original
         repository.close()
         _restore(previous)

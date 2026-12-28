@@ -320,7 +320,7 @@ export default function HomePage() {
     const savedPredictions = pendingPredictionsRef.current;
     if (savedPredictions && savedPredictions.dataset_id === datasetId) {
       setPredictionSettings(settingsFromSession(savedPredictions));
-      setPredictionsCollapsed(!(savedPredictions.active_run_id || savedPredictions.visible_run_ids.length > 0));
+      setPredictionsCollapsed(true);
     } else if (datasetId) {
       setPredictionSettings(defaultPredictionSettings());
       setPredictionsCollapsed(true);
@@ -1138,7 +1138,7 @@ export default function HomePage() {
           }
           predictionRunsReady.current = true;
           setPredictionRuns(nextPredictionRuns);
-          setPredictionsCollapsed(nextPredictionRuns.length === 0);
+          setPredictionsCollapsed(true);
         } catch (e) {
           if (!cancelled) {
             setMessage(String(e));

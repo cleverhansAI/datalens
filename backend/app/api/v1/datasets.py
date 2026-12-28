@@ -37,6 +37,15 @@ def list_datasets():
     return dataset_service.list()
 
 
+@router.delete("/{dataset_id}")
+def delete_dataset(dataset_id: str):
+    try:
+        dataset_service.delete(dataset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 @router.post("/{dataset_id}/tags")
 def update_tag(dataset_id: str, request: TagUpdateRequest):
     try:
@@ -69,7 +78,10 @@ def delete_tag(dataset_id: str, tag: str):
 def score_quality(dataset_id: str):
     try:
         task = task_service.create_task(
-            lambda progress_callback: quality_service.score_appearance(dataset_id)
+            lambda progress_callback: quality_service.score_appearance(
+                dataset_id,
+                progress_callback=progress_callback
+            )
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

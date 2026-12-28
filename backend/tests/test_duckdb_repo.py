@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.models.schemas import AnnotationRecord, FilterClause, ImageRecord, ViewSpec
 from app.repositories.duckdb_repo import DuckDBRepository
 
@@ -243,4 +245,95 @@ def test_dataset_bundle_is_cached_until_tags_change(tmp_path: Path) -> None:
     refreshed = repo.get_dataset_bundle(dataset.id)
     assert refreshed is not first
     assert refreshed.images[0].tags == ["keep"]
+    repo.close()
+
+
+def test_duckdb_repo_bulk_insert_round_trips_nullable_fields(tmp_path: Path) -> None:
+    repo = DuckDBRepository(str(tmp_path / "bulk.duckdb"))
+    dataset = repo.create_dataset(
+        name="bulk",
+        source_uri="bulk.json",
+        images=[
+            ImageRecord(
+                id=1,
+                file_path="/tmp/a.jpg",
+                directory_name="tmp",
+                width=100,
+                height=50,
+                aspect_ratio=2.0,
+                tags=["keep"],
+                attributes={
+                    "camera_id": 3,
+                    "metadata.thermal": "true",
+                    "metadata.scene_flags": ["LIGHTING DAY", "WEATHER SUN"],
+                },
+            )
+        ],
+        annotations=[
+            AnnotationRecord(
+                id=9,
+                image_id=1,
+                class_id=1,
+                class_name="car",
+                bbox_xywh=(1.0, 2.0, 3.0, 4.0),
+                area=12.0,
+                aspect_ratio=0.75,
+                tags=["occluded"],
+                polygon=[[1.0, 2.0, 4.0, 2.0, 4.0, 6.0]],
+            )
+        ],
+    )
+    bundle = repo.get_dataset_bundle(dataset.id)
+    image = bundle.images[0]
+    annotation = bundle.annotations[0]
+    assert image.avg_hue is None
+    assert image.phash is None
+    assert image.blur is None
+    assert image.brightness is None
+    assert image.tags == ["keep"]
+    assert image.attributes["camera_id"] == 3
+    assert image.attributes["metadata.thermal"] == "true"
+    assert image.attributes["metadata.scene_flags"] == ["LIGHTING DAY", "WEATHER SUN"]
+    assert annotation.tags == ["occluded"]
+    assert annotation.polygon == [[1.0, 2.0, 4.0, 2.0, 4.0, 6.0]]
+    repo.close()
+
+
+def test_duckdb_repo_rolls_back_failed_dataset_insert(tmp_path: Path) -> None:
+    repo = DuckDBRepository(str(tmp_path / "rollback.duckdb"))
+    with pytest.raises(Exception, match="Duplicate|duplicate|Constraint|PRIMARY"):
+        repo.create_dataset(
+            name="broken",
+            source_uri="broken.json",
+            images=[
+                ImageRecord(
+                    id=1,
+                    file_path="/tmp/a.jpg",
+                    directory_name="tmp",
+                    width=10,
+                    height=10,
+                    aspect_ratio=1.0,
+                    tags=["dup", "dup"],
+                )
+            ],
+            annotations=[],
+        )
+    assert repo.list_datasets() == []
+    recovered = repo.create_dataset(
+        name="ok",
+        source_uri="ok.json",
+        images=[
+            ImageRecord(
+                id=1,
+                file_path="/tmp/a.jpg",
+                directory_name="tmp",
+                width=10,
+                height=10,
+                aspect_ratio=1.0,
+            )
+        ],
+        annotations=[],
+    )
+    assert recovered.name == "ok"
+    assert repo.list_datasets()[0].id == recovered.id
     repo.close()

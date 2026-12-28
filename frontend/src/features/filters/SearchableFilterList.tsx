@@ -9,6 +9,7 @@ type Props = {
   allHint: string;
   searchPlaceholder: string;
   emptyLabel: string;
+  match?: "prefix" | "contains";
   onToggle: (name: string) => void;
   onClear: () => void;
 };
@@ -22,6 +23,7 @@ export function SearchableFilterList({
   allHint,
   searchPlaceholder,
   emptyLabel,
+  match = "prefix",
   onToggle,
   onClear
 }: Props) {
@@ -35,8 +37,11 @@ export function SearchableFilterList({
     if (!needle) {
       return items;
     }
-    return items.filter((item) => item.name.toLowerCase().startsWith(needle));
-  }, [needle, options]);
+    return items.filter((item) => {
+      const name = item.name.toLowerCase();
+      return match === "contains" ? name.includes(needle) : name.startsWith(needle);
+    });
+  }, [match, needle, options]);
   const recommendations = needle ? matches.slice(0, RECOMMENDATION_LIMIT) : [];
 
   useEffect(() => {

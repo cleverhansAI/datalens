@@ -136,6 +136,14 @@ def _size_buckets_per_class(annotations: list[AnnotationRecord]) -> dict[str, di
     }
 
 
+def _attribute_text(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def _sql_supported(spec: ViewSpec) -> bool:
     if spec.similarity is not None:
         return False
@@ -580,7 +588,9 @@ class ViewService:
                 ]
             elif clause.field.startswith("attr."):
                 key = clause.field.removeprefix("attr.")
-                filtered = [img for img in filtered if self._matches(img.attributes.get(key), clause)]
+                filtered = [
+                    img for img in filtered if self._matches_attribute(img.attributes.get(key), clause)
+                ]
         return filtered
 
     def _filter_annotations(self, annotations: list[AnnotationRecord], filters: list[FilterClause]) -> list[AnnotationRecord]:
@@ -683,6 +693,34 @@ class ViewService:
                     matched.sort(key=lambda item: item[0])
                     kept_annotations = [annotation for _rank, annotation in matched]
         return ordered, kept_annotations
+
+    def _matches_attribute(self, value, clause: FilterClause) -> bool:
+        if isinstance(value, list):
+            if clause.operator == "eq":
+                return any(_attribute_text(item) == _attribute_text(clause.value) for item in value)
+            if clause.operator == "neq":
+                return all(_attribute_text(item) != _attribute_text(clause.value) for item in value)
+            if clause.operator == "in":
+                wanted = clause.value if isinstance(clause.value, (list, tuple)) else [clause.value]
+                wanted_text = {_attribute_text(item) for item in wanted}
+                return any(_attribute_text(item) in wanted_text for item in value)
+            if clause.operator == "contains":
+                needle = str(clause.value).lower()
+                return any(needle in _attribute_text(item).lower() for item in value)
+            if clause.operator in {"gte", "lte"}:
+                return any(self._matches(item, clause) for item in value)
+            return False
+        if value is None:
+            return False
+        if clause.operator in {"eq", "neq", "in"}:
+            if clause.operator == "in":
+                wanted = clause.value if isinstance(clause.value, (list, tuple)) else [clause.value]
+                return any(
+                    _attribute_text(value) == _attribute_text(item) for item in wanted
+                )
+            matched = _attribute_text(value) == _attribute_text(clause.value)
+            return matched if clause.operator == "eq" else not matched
+        return self._matches(value, clause)
 
     def _matches(self, value, clause: FilterClause) -> bool:
         if clause.operator == "eq":

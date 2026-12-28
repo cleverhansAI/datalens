@@ -187,6 +187,113 @@ def test_unchanged_coco_file_reuses_the_saved_dataset(tmp_path: Path, monkeypatc
     store.close()
 
 
+def test_delete_dataset_removes_predictions_embeddings_and_allows_clean_reload(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    project = _project(tmp_path)
+    image_root = project / "images"
+    image_root.mkdir()
+    image = image_root / "a.jpg"
+    image.write_bytes(b"image")
+    coco_path = project / "annotations.json"
+    coco_path.write_text(
+        json.dumps(
+            {
+                "images": [{"id": 1, "file_name": "a.jpg", "width": 8, "height": 8}],
+                "annotations": [],
+                "categories": []
+            }
+        ),
+        encoding="utf-8"
+    )
+    workspace = resolve_workspace(project)
+    store = ProjectStore(workspace)
+    monkeypatch.setattr("app.services.dataset_service.repo", store)
+    request = DatasetCreateRequest(
+        name="coco",
+        coco_json_path=str(coco_path),
+        storage=StorageOptions(protocol="file", image_root=str(image_root))
+    )
+    dataset = dataset_service.create(request)
+    saved = store.create_saved_view(
+        dataset_id=dataset.id,
+        name="all",
+        description="",
+        spec=ViewSpec(filters=[], page=1, page_size=10)
+    )
+    prediction = store.replace_prediction_run(
+        dataset_id=dataset.id,
+        name="preds",
+        source_path=str(project / "preds.json"),
+        rows=[(1, 1, 1, "car", 0.0, 0.0, 2.0, 2.0, 0.9)],
+        unknown_image_count=0
+    )
+    inside_dir = store.embedding_dir(dataset.id) / "run-inside"
+    inside_dir.mkdir()
+    inside_file = inside_dir / "vectors.parquet"
+    inside_file.write_bytes(b"inside")
+    outside_dir = tmp_path / "external-embeddings" / "run-outside"
+    outside_dir.mkdir(parents=True)
+    outside_file = outside_dir / "vectors.parquet"
+    outside_file.write_bytes(b"outside")
+    inside_run = store.create_run_record(
+        dataset_id=dataset.id,
+        run_type="embedding",
+        config={"model_id": "clip"},
+        status="done",
+        artifact_path=str(inside_file),
+        artifact_paths={"parquet": str(inside_file)}
+    )
+    outside_run = store.create_run_record(
+        dataset_id=dataset.id,
+        run_type="embedding",
+        config={"model_id": "clip"},
+        status="done",
+        artifact_path=str(outside_file),
+        artifact_paths={"parquet": str(outside_file)}
+    )
+    write_session(workspace.data_root, {"dataset_id": dataset.id, "view": None, "predictions": None})
+    dataset_dir = workspace.data_root / "datasets" / dataset.id
+
+    dataset_service.delete(dataset.id)
+
+    assert store.list_datasets() == []
+    assert not dataset_dir.exists()
+    assert not inside_file.exists()
+    assert not outside_file.exists()
+    assert coco_path.is_file()
+    catalog = json.loads((workspace.data_root / "catalog.json").read_text(encoding="utf-8"))
+    assert catalog["datasets"] == []
+    assert saved.id not in catalog["saved_views"]
+    assert inside_run.id not in catalog["runs"]
+    assert outside_run.id not in catalog["runs"]
+    assert prediction.id
+    session = json.loads((workspace.data_root / "session.json").read_text(encoding="utf-8"))
+    assert session["dataset_id"] is None
+
+    reloaded = dataset_service.create(request)
+    assert reloaded.id != dataset.id
+    assert len(store.list_datasets()) == 1
+    store.close()
+
+
+def test_delete_dataset_api_returns_404_for_missing_dataset(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = ProjectStore(resolve_workspace(_project(tmp_path)))
+    from app import repositories
+
+    previous = repositories._repo
+    repositories.set_repo(store)
+    try:
+        client = TestClient(app)
+        missing = client.delete("/api/v1/datasets/missing-id")
+        assert missing.status_code == 404
+    finally:
+        repositories.set_repo(previous)
+        store.close()
+
+
 def test_session_round_trip(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     store = ProjectStore(resolve_workspace(_project(tmp_path)))

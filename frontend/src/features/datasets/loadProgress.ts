@@ -15,7 +15,6 @@ const PRIOR_ITEMS_PER_SECOND: Record<string, number> = {
   read: 2,
   prepare_images: 40000,
   prepare_annotations: 80000,
-  measure: 20,
   write_images: 3000,
   write_annotations: 1000,
   saved: 2,

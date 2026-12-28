@@ -72,10 +72,12 @@ export type ObjectCountFilter = {
 
 export type AttributeSummary = {
   key: string;
-  kind: "text" | "number";
+  kind: "text" | "number" | "list" | "boolean";
   values?: string[];
+  counts?: Record<string, number>;
   min?: number;
   max?: number;
+  image_count?: number;
 };
 
 export type ViewResult = {
@@ -100,7 +102,7 @@ export type ViewResult = {
     height: number;
     aspect_ratio: number;
     tags?: string[];
-    attributes?: Record<string, string | number>;
+    attributes?: Record<string, string | number | Array<string | number>>;
     blur?: number | null;
     brightness?: number | null;
   }[];
@@ -265,6 +267,7 @@ export type ImageStats = {
   directory_distribution: Record<string, number>;
   tags?: string[];
   attributes?: AttributeSummary[];
+  metadata?: AttributeSummary[];
   blur_min?: number | null;
   blur_max?: number | null;
   brightness_min?: number | null;
@@ -400,6 +403,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listDatasets: () => request<Dataset[]>("/datasets"),
+  deleteDataset: (datasetId: string) =>
+    request<{ ok: boolean }>(`/datasets/${datasetId}`, { method: "DELETE" }),
   getSession: () => request<SessionState>("/session"),
   saveSession: (payload: SessionState) =>
     request<SessionState>("/session", { method: "PUT", body: JSON.stringify(payload) }),

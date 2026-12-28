@@ -8,7 +8,6 @@ DATASET_LOAD_STEPS: list[tuple[str, str]] = [
     ("read", "Reading annotations"),
     ("prepare_images", "Preparing images"),
     ("prepare_annotations", "Preparing annotations"),
-    ("measure", "Reading image files"),
     ("write_images", "Adding images to the database"),
     ("write_annotations", "Adding annotations to the database"),
 ]
@@ -23,7 +22,7 @@ VIEW_QUERY_STEPS: list[tuple[str, str]] = [
 ]
 
 _SHARED_TOTALS = {
-    "prepare_images": ("measure", "write_images"),
+    "prepare_images": ("write_images",),
     "prepare_annotations": ("write_annotations",),
 }
 

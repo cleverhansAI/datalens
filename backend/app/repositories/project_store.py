@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -12,7 +13,9 @@ from app.core.workspace import (
     file_fingerprint,
     fingerprints_match,
     load_stored_path,
+    read_session,
     store_user_path,
+    write_session,
 )
 from app.models.schemas import (
     AnnotationRecord,
@@ -83,6 +86,48 @@ class ProjectStore:
             self._write_catalog()
             self._write_meta(entry)
         return dataset
+
+    def delete_dataset(self, dataset_id: str) -> None:
+        self._require_dataset(dataset_id)
+        dataset_dir = self._dataset_dir(dataset_id)
+        runs: list[RunRecord] = []
+        with self._lock:
+            repository = self._connections.pop(dataset_id, None)
+        if repository is None:
+            db_path = dataset_dir / "catalog.duckdb"
+            if db_path.is_file():
+                repository = DuckDBRepository(str(db_path))
+        if repository is not None:
+            try:
+                runs = repository.list_runs(dataset_id)
+            finally:
+                repository.close()
+        for run in runs:
+            self._remove_run_files(run, dataset_dir)
+        if dataset_dir.exists():
+            shutil.rmtree(dataset_dir)
+        with self._lock:
+            self._public_bundles.pop(dataset_id, None)
+            self._catalog["datasets"] = [
+                entry for entry in self._catalog["datasets"] if str(entry.get("id")) != dataset_id
+            ]
+            self._catalog["saved_views"] = {
+                view_id: owner
+                for view_id, owner in self._catalog["saved_views"].items()
+                if owner != dataset_id
+            }
+            self._catalog["runs"] = {
+                run_id: owner
+                for run_id, owner in self._catalog["runs"].items()
+                if owner != dataset_id
+            }
+            self._write_catalog()
+        session = read_session(self.data_root)
+        if session.get("dataset_id") == dataset_id:
+            write_session(
+                self.data_root,
+                {"dataset_id": None, "view": None, "predictions": None},
+            )
 
     def list_datasets(self) -> list[Dataset]:
         with self._lock:
@@ -328,6 +373,27 @@ class ProjectStore:
 
     def _dataset_dir(self, dataset_id: str) -> Path:
         return self.data_root / "datasets" / dataset_id
+
+    def _remove_run_files(self, run: RunRecord, dataset_dir: Path) -> None:
+        paths: list[Path] = []
+        if run.artifact_path:
+            paths.append(Path(run.artifact_path))
+        for value in run.artifact_paths.values():
+            if isinstance(value, str) and value:
+                paths.append(Path(value))
+        dataset_root = dataset_dir.resolve()
+        for path in paths:
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved == dataset_root or dataset_root in resolved.parents:
+                continue
+            parent = resolved.parent if resolved.is_file() or not resolved.exists() else resolved
+            if parent.name == run.id:
+                shutil.rmtree(parent, ignore_errors=True)
+            elif resolved.is_file():
+                resolved.unlink(missing_ok=True)
 
     def _dataset_for_saved_view(self, saved_view_id: str) -> str:
         dataset_id = self._catalog["saved_views"].get(saved_view_id)

@@ -34,8 +34,14 @@ class ExportService:
             }
             if image.tags:
                 record["tags"] = image.tags
+            metadata: dict[str, object] = {}
             for key, value in image.attributes.items():
-                record[key] = value
+                if key.startswith("metadata."):
+                    _assign_metadata(metadata, key.removeprefix("metadata."), value)
+                else:
+                    record[key] = value
+            if metadata:
+                record["metadata"] = metadata
             images.append(record)
         annotations = []
         for ann in result.annotations:
@@ -56,6 +62,20 @@ class ExportService:
         with out_path.open("w", encoding="utf-8") as f:
             json.dump({"images": images, "annotations": annotations, "categories": categories}, f, indent=2)
         return str(out_path)
+
+
+def _assign_metadata(target: dict[str, object], path: str, value: object) -> None:
+    parts = [part for part in path.split(".") if part]
+    if not parts:
+        return
+    current = target
+    for part in parts[:-1]:
+        nested = current.get(part)
+        if not isinstance(nested, dict):
+            nested = {}
+            current[part] = nested
+        current = nested
+    current[parts[-1]] = value
 
 
 export_service = ExportService()

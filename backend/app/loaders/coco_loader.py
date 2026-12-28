@@ -51,7 +51,6 @@ class CocoDatasetLoader(DatasetLoader):
         if hasattr(progress_callback, "reserve"):
             progress_callback.reserve("prepare_images", image_count)
             progress_callback.reserve("prepare_annotations", annotation_count)
-            progress_callback.reserve("measure", image_count)
             progress_callback.reserve("write_images", image_count)
             progress_callback.reserve("write_annotations", annotation_count)
         _report(progress_callback, "read", "Reading annotations", 1, 1)
@@ -60,6 +59,7 @@ class CocoDatasetLoader(DatasetLoader):
             cat["id"]: cat.get("name", f"class_{cat['id']}") for cat in payload["categories"]
         }
         attribute_keys = _attribute_keys(payload["images"])
+        category_names = {int(cat_id): name for cat_id, name in categories.items()}
         images: list[ImageRecord] = []
         annotations: list[AnnotationRecord] = []
         image_stride = _stride(image_count)
@@ -80,7 +80,7 @@ class CocoDatasetLoader(DatasetLoader):
                     height=height,
                     aspect_ratio=aspect_ratio,
                     tags=_tag_list(image),
-                    attributes=_attributes(image, attribute_keys),
+                    attributes=_image_attributes(image, attribute_keys, category_names),
                 )
             )
             if index == 1 or index == image_count or index % image_stride == 0:
@@ -151,6 +151,7 @@ _SKIP_IMAGE_KEYS = {
     "dataset_id",
     "tags",
     "datalens_tags",
+    "metadata",
 }
 _MAX_ATTRIBUTE_KEYS = 16
 
@@ -167,15 +168,66 @@ def _attribute_keys(images: list[dict[str, Any]]) -> list[str]:
     return keys
 
 
+def _image_attributes(
+    image: dict[str, Any], keys: list[str], category_names: dict[int, str]
+) -> dict[str, Any]:
+    values = _attributes(image, keys)
+    metadata = image.get("metadata")
+    if isinstance(metadata, dict):
+        values.update(_flatten_metadata(metadata, category_names))
+    return values
+
+
 def _attributes(image: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for key in keys:
         value = image.get(key)
-        if isinstance(value, bool):
-            values[key] = "true" if value else "false"
-        elif isinstance(value, (int, float)) or (isinstance(value, str) and value):
-            values[key] = value
+        scalar = _metadata_scalar(value)
+        if scalar is not None:
+            values[key] = scalar
     return values
+
+
+def _flatten_metadata(
+    metadata: dict[str, Any],
+    category_names: dict[int, str],
+    prefix: str = "metadata",
+) -> dict[str, Any]:
+    flat: dict[str, Any] = {}
+    for raw_key, value in metadata.items():
+        key = str(raw_key)
+        path = f"{prefix}.{key}"
+        if isinstance(value, dict):
+            flat.update(_flatten_metadata(value, category_names, path))
+            continue
+        if isinstance(value, list):
+            items = [
+                item
+                for item in (_metadata_list_item(key, entry, category_names) for entry in value)
+                if item is not None
+            ]
+            flat[path] = items
+            continue
+        scalar = _metadata_scalar(value)
+        if scalar is not None:
+            flat[path] = scalar
+    return flat
+
+
+def _metadata_list_item(key: str, value: Any, category_names: dict[int, str]) -> Any:
+    if key == "classes_not_present" and isinstance(value, int) and not isinstance(value, bool):
+        return category_names.get(value, str(value))
+    return _metadata_scalar(value)
+
+
+def _metadata_scalar(value: Any) -> Any:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str) and value:
+        return value
+    return None
 
 
 def _is_scalar(value: Any) -> bool:

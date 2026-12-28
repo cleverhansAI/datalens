@@ -210,7 +210,7 @@ function imageMatches(image: CatalogImage, clause: ViewFilter): boolean {
     return value != null && matchesValue(value, clause);
   }
   if (clause.field.startsWith("attr.")) {
-    return matchesValue(image.attributes?.[clause.field.slice(5)], clause);
+    return matchesAttribute(image.attributes?.[clause.field.slice(5)], clause);
   }
   return true;
 }
@@ -244,6 +244,51 @@ function tagMatches(tags: Set<string>, clause: ViewFilter): boolean {
     return Array.from(tags).some((tag) => tag.toLowerCase().includes(needle));
   }
   return matchesValue(Array.from(tags)[0] ?? "", clause);
+}
+
+function matchesAttribute(value: unknown, clause: ViewFilter): boolean {
+  if (Array.isArray(value)) {
+    if (clause.operator === "eq") {
+      return value.some((item) => attributeText(item) === attributeText(clause.value));
+    }
+    if (clause.operator === "neq") {
+      return value.every((item) => attributeText(item) !== attributeText(clause.value));
+    }
+    if (clause.operator === "in") {
+      const wanted = new Set((Array.isArray(clause.value) ? clause.value : [clause.value]).map(attributeText));
+      return value.some((item) => wanted.has(attributeText(item)));
+    }
+    if (clause.operator === "contains") {
+      const needle = String(clause.value).toLowerCase();
+      return value.some((item) => attributeText(item).toLowerCase().includes(needle));
+    }
+    if (clause.operator === "gte" || clause.operator === "lte") {
+      return value.some((item) => matchesValue(item, clause));
+    }
+    return false;
+  }
+  if (value == null) {
+    return false;
+  }
+  if (clause.operator === "eq" || clause.operator === "neq" || clause.operator === "in") {
+    if (clause.operator === "in") {
+      const wanted = Array.isArray(clause.value) ? clause.value : [clause.value];
+      return wanted.some((item) => attributeText(value) === attributeText(item));
+    }
+    const matched = attributeText(value) === attributeText(clause.value);
+    return clause.operator === "eq" ? matched : !matched;
+  }
+  return matchesValue(value, clause);
+}
+
+function attributeText(value: unknown): string {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    return String(value);
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  return String(value ?? "");
 }
 
 function matchesValue(value: unknown, clause: ViewFilter): boolean {

@@ -177,6 +177,62 @@ def test_attribute_filter_keeps_matching_images(tmp_path: Path) -> None:
         set_repo(previous)
 
 
+def test_metadata_list_filter_and_catalog(tmp_path: Path) -> None:
+    isolated, previous = _repo(tmp_path)
+    try:
+        dataset = isolated.create_dataset(
+            name="metadata",
+            source_uri="metadata.json",
+            images=[
+                _image(
+                    1,
+                    attributes={
+                        "camera_id": 3,
+                        "metadata.thermal": "true",
+                        "metadata.source": "UAV_THERMAL_VAL",
+                        "metadata.scene_flags": ["LIGHTING DAY", "WEATHER SUN"],
+                    },
+                ),
+                _image(
+                    2,
+                    attributes={
+                        "camera_id": 2,
+                        "metadata.thermal": "false",
+                        "metadata.source": "COCO_VAL",
+                        "metadata.scene_flags": ["LIGHTING DAY"],
+                    },
+                ),
+            ],
+            annotations=[_box(10, 1), _box(11, 2)],
+        )
+        service = ViewService()
+        view = service.resolve(
+            dataset.id,
+            ViewSpec(
+                filters=[
+                    FilterClause(field="attr.metadata.thermal", operator="eq", value="true"),
+                    FilterClause(field="attr.metadata.scene_flags", operator="eq", value="WEATHER SUN"),
+                ]
+            ),
+        )
+        assert [image.id for image in view.images] == [1]
+        bundle = isolated.get_dataset_bundle(dataset.id)
+        assert bundle.images[0].attributes["metadata.scene_flags"] == ["LIGHTING DAY", "WEATHER SUN"]
+        from app.services.stats_service import stats_service
+
+        stats = stats_service.image_stats(dataset.id)
+        metadata_keys = [item["key"] for item in stats["metadata"]]
+        assert metadata_keys[:3] == ["camera_id", "metadata.thermal", "metadata.source"]
+        thermal = next(item for item in stats["metadata"] if item["key"] == "metadata.thermal")
+        assert thermal["kind"] == "boolean"
+        flags = next(item for item in stats["metadata"] if item["key"] == "metadata.scene_flags")
+        assert flags["kind"] == "list"
+        assert flags["counts"]["LIGHTING DAY"] == 2
+    finally:
+        isolated.close()
+        set_repo(previous)
+
+
 def test_mistakenness_and_confusion_select_images() -> None:
     ground_truth = [
         Box(id=1, image_id=1, class_id=1, class_name="car", bbox=(0, 0, 10, 10)),

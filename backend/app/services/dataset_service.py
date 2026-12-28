@@ -6,7 +6,8 @@ from app.loaders.registry import loader_registry
 from app.models.schemas import DatasetCreateRequest
 from app.repositories import repo
 from app.services.load_progress import DATASET_LOAD_STEPS, LoadProgress
-from app.services.quality_service import quality_service
+from app.services.prediction_service import prediction_service
+from app.services.view_service import view_service
 
 
 class DatasetService:
@@ -36,16 +37,8 @@ class DatasetService:
         result = loader.load(request.coco_json_path, options, progress_callback=tracker)
         image_count = len(result.images)
         annotation_count = len(result.annotations)
-        tracker.reserve("measure", image_count)
         tracker.reserve("write_images", image_count)
         tracker.reserve("write_annotations", annotation_count)
-        if image_count:
-            tracker.update("measure", 0, image_count)
-            quality_service.fill_basic(
-                result.images,
-                on_progress=lambda done, total: tracker.update("measure", done, total),
-            )
-        tracker.update("measure", image_count, image_count)
         if image_count:
             tracker.update("write_images", 0, image_count)
         else:
@@ -71,6 +64,14 @@ class DatasetService:
 
     def list(self):
         return repo.list_datasets()
+
+    def delete(self, dataset_id: str) -> None:
+        deleter = getattr(repo, "delete_dataset", None)
+        if not callable(deleter):
+            raise KeyError(f"Dataset not found: {dataset_id}")
+        deleter(dataset_id)
+        prediction_service._invalidate(dataset_id)
+        view_service.bump_generation(dataset_id)
 
 
 dataset_service = DatasetService()

@@ -14,7 +14,9 @@ import {
 } from "react";
 
 import { BrandMark } from "@/components/BrandMark";
+import { DatasetMenu } from "@/features/datasets/DatasetMenu";
 import { LoadDatasetControl } from "@/features/datasets/LoadDatasetControl";
+import { MetadataControl, metadataFilterSummary } from "@/features/filters/MetadataControl";
 import { SearchableFilterList } from "@/features/filters/SearchableFilterList";
 import { Board, type GalleryDensity } from "@/features/gallery/Board";
 import {
@@ -123,6 +125,7 @@ export default function HomePage() {
   const [datasetPanelCollapsed, setDatasetPanelCollapsed] = useState<boolean>(true);
   const [viewCollapsed, setViewCollapsed] = useState<boolean>(true);
   const [filtersCollapsed, setFiltersCollapsed] = useState<boolean>(true);
+  const [metadataCollapsed, setMetadataCollapsed] = useState<boolean>(true);
   const [predictionsCollapsed, setPredictionsCollapsed] = useState<boolean>(true);
   const [boundPredictionDataset, setBoundPredictionDataset] = useState<string | null>(null);
   const [predictionRuns, setPredictionRuns] = useState<PredictionRun[]>([]);
@@ -354,6 +357,11 @@ export default function HomePage() {
     [objectStats]
   );
   const classFilterSummary = useMemo(() => formatClassFilterSummary(classFilter), [classFilter]);
+  const metadataFields = imageStats?.metadata ?? [];
+  const metadataSummary = useMemo(
+    () => metadataFilterSummary(metadataFields, attributeFilters),
+    [attributeFilters, metadataFields]
+  );
   const bboxFilterSummary = useMemo(
     () => formatBboxFilterSummary(bboxWidthRange, bboxWidthLimit, bboxHeightRange, bboxHeightLimit),
     [bboxHeightLimit, bboxHeightRange, bboxWidthLimit, bboxWidthRange]
@@ -1773,6 +1781,30 @@ export default function HomePage() {
     }
   }, []);
 
+  const deleteDataset = useCallback(async (dataset: Dataset) => {
+    if (!window.confirm(`Delete dataset "${dataset.name}"? This also removes its predictions and embeddings.`)) {
+      return;
+    }
+    try {
+      await api.deleteDataset(dataset.id);
+      const remaining = datasets.filter((candidate) => candidate.id !== dataset.id);
+      setDatasets(remaining);
+      if (pendingDatasetIdRef.current === dataset.id) {
+        pendingDatasetIdRef.current = remaining[0]?.id ?? "";
+      }
+      if (datasetId === dataset.id) {
+        const nextId = remaining[0]?.id ?? "";
+        setDatasetId(nextId);
+        if (!nextId) {
+          void api.saveSession({ dataset_id: null, view: null, predictions: null });
+        }
+      }
+      setMessage(`Deleted dataset "${dataset.name}"`);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }, [datasetId, datasets]);
+
   const deleteEmbeddingRun = useCallback(async (run: RunRecord) => {
     const label = embeddingRunName(run) || formatEmbeddingRunCaption(run, savedViews);
     if (!window.confirm(`Delete embedding "${label}"?`)) {
@@ -1865,18 +1897,12 @@ export default function HomePage() {
             </button>
             {!datasetPanelCollapsed ? (
               <div className="mt-4 space-y-3">
-                <select
-                  className="input-surface w-full px-3 py-2"
+                <DatasetMenu
+                  datasets={datasets}
                   value={datasetId}
-                  onChange={(e) => setDatasetId(e.target.value)}
-                >
-                  <option value="">Select dataset</option>
-                  {datasets.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.image_count} imgs / {d.annotation_count} anns)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setDatasetId}
+                  onDelete={(dataset) => void deleteDataset(dataset)}
+                />
                 <LoadDatasetControl
                   suggestedPath={activeDataset?.source_uri ?? ""}
                   onLoaded={(dataset) => {
@@ -1947,6 +1973,32 @@ export default function HomePage() {
             onRenameSavedView={activeSavedView ? renameSavedView : undefined}
             onDeleteSavedView={activeSavedView ? deleteActiveSavedView : undefined}
           />
+          {metadataFields.length > 0 ? (
+            <section className="card p-4">
+              <button
+                type="button"
+                className="collapse-toggle"
+                onClick={() => setMetadataCollapsed((current) => !current)}
+              >
+                <div className="min-w-0 flex-1">
+                  <h2 className="panel-title text-sm font-semibold">Metadata</h2>
+                  <p className="mt-1 truncate text-sm text-slate-400" title={metadataSummary}>
+                    {metadataSummary}
+                  </p>
+                </div>
+                <ChevronButton collapsed={metadataCollapsed} />
+              </button>
+              {!metadataCollapsed ? (
+                <div className="mt-4">
+                  <MetadataControl
+                    fields={metadataFields}
+                    filters={attributeFilters}
+                    onChange={setAttributeFilters}
+                  />
+                </div>
+              ) : null}
+            </section>
+          ) : null}
           <section className="card p-4">
             <button
               type="button"
@@ -2178,9 +2230,11 @@ export default function HomePage() {
                       if (!datasetId) {
                         return;
                       }
+                      setMessage("Scoring images");
                       void api.scoreQuality(datasetId).then(async (task) => {
                         let status = task;
                         while (status.state === "queued" || status.state === "running") {
+                          setMessage(status.message || "Scoring images");
                           await new Promise((resolve) => window.setTimeout(resolve, 800));
                           status = await api.taskStatus(status.task_id);
                         }
@@ -2189,7 +2243,7 @@ export default function HomePage() {
                           return;
                         }
                         setImageStats(await api.imageStats(datasetId));
-                        setMessage("Blur and brightness are ready to filter");
+                        setMessage("Hue, hashes, blur, and brightness are ready to filter");
                       }).catch((error) => setMessage(String(error)));
                     }}
                   >

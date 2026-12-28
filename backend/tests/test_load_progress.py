@@ -35,8 +35,7 @@ def test_load_progress_shares_counts_with_later_steps() -> None:
     by_id = {str(step["id"]): step for step in emitted[-1]}
     assert by_id["prepare_images"]["state"] == "done"
     assert by_id["prepare_images"]["completed"] == 4
-    assert by_id["measure"]["state"] == "pending"
-    assert by_id["measure"]["total"] == 4
+    assert by_id["write_images"]["state"] == "pending"
     assert by_id["write_images"]["total"] == 4
     assert by_id["prepare_annotations"]["state"] == "done"
     assert by_id["write_annotations"]["total"] == 3
@@ -89,11 +88,11 @@ def test_dataset_create_reports_each_step(tmp_path: Path) -> None:
         "read",
         "prepare_images",
         "prepare_annotations",
-        "measure",
         "write_images",
         "write_annotations",
     ):
         assert final[step_id]["state"] == "done"
+    assert "measure" not in final
     assert final["prepare_images"]["completed"] == 2
     assert final["prepare_annotations"]["completed"] == 3
     assert final["write_annotations"]["completed"] == 3
@@ -102,7 +101,7 @@ def test_dataset_create_reports_each_step(tmp_path: Path) -> None:
         and snapshot["write_annotations"]["total"] == 3
         for snapshot in seen
     )
-    assert any(snapshot["measure"]["state"] == "running" for snapshot in seen)
+    assert any(snapshot["write_images"]["state"] == "running" for snapshot in seen)
 
 
 def test_view_query_steps_report_filter_progress() -> None:

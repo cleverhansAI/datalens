@@ -195,6 +195,7 @@ export function Board({
   onTag
 }: Props) {
   const [selectedImageId, setSelectedImageId] = useState<number | null>(null);
+  const [metadataExpanded, setMetadataExpanded] = useState(false);
   const [renderCount, setRenderCount] = useState<number>(INITIAL_RENDER_COUNT[density]);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const onLoadMoreRef = useRef(onLoadMore);
@@ -488,6 +489,8 @@ export function Board({
           similarReady={similarReady}
           availableTags={availableTags}
           onTag={onTag}
+          metadataExpanded={metadataExpanded}
+          onMetadataExpandedChange={setMetadataExpanded}
         />
       ) : null}
     </div>
@@ -817,7 +820,9 @@ function ImageDetailModal({
   onSimilar,
   similarReady = false,
   availableTags = [],
-  onTag
+  onTag,
+  metadataExpanded,
+  onMetadataExpandedChange
 }: {
   image: ViewImage;
   annotations: ViewAnnotation[];
@@ -843,6 +848,8 @@ function ImageDetailModal({
   similarReady?: boolean;
   availableTags?: string[];
   onTag?: (imageId: number, annotationId: number | null, tag: string, action: "add" | "remove") => void;
+  metadataExpanded: boolean;
+  onMetadataExpandedChange: (expanded: boolean) => void;
 }) {
   const classGroups = useMemo(() => {
     const grouped = new Map<
@@ -1285,6 +1292,11 @@ function ImageDetailModal({
                 </div>
               ) : null}
             </div>
+            <ImageMetadataPanel
+              attributes={image.attributes}
+              expanded={metadataExpanded}
+              onExpandedChange={onMetadataExpandedChange}
+            />
             <h4 className="mt-4 panel-title text-sm font-semibold">Annotations</h4>
             <p className="mt-2 text-xs text-slate-500">Expand a class to inspect the exact bounding boxes for that label.</p>
             <div className="mt-3 space-y-3">
@@ -1470,6 +1482,70 @@ function DetailRow({ label, value }: { label: string; value: string }) {
       <dd className="max-w-[65%] break-all text-right text-sm text-slate-200">{value}</dd>
     </div>
   );
+}
+
+function ImageMetadataPanel({
+  attributes,
+  expanded,
+  onExpandedChange
+}: {
+  attributes?: Record<string, string | number | Array<string | number>>;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+}) {
+  const entries = Object.entries(attributes ?? {});
+  return (
+    <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900/80 p-3">
+      <button
+        type="button"
+        className="collapse-toggle"
+        aria-expanded={expanded}
+        onClick={() => onExpandedChange(!expanded)}
+      >
+        <h4 className="panel-title text-sm font-semibold">Metadata</h4>
+        <span className={`collapse-chevron ${expanded ? "rotate-90" : ""}`} aria-hidden="true">
+          <svg viewBox="0 0 20 20" className="h-4 w-4 fill-current">
+            <path d="M7.2 4.4 12.8 10l-5.6 5.6-1.4-1.4L10 10 5.8 5.8z" />
+          </svg>
+        </span>
+      </button>
+      {expanded ? (
+        entries.length > 0 ? (
+          <dl className="mt-3 space-y-2 text-sm">
+            {entries.map(([key, value]) => (
+              <DetailRow key={key} label={metadataFieldLabel(key)} value={formatMetadataValue(value)} />
+            ))}
+          </dl>
+        ) : (
+          <p className="mt-3 text-sm text-slate-400">This image has no metadata.</p>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+function metadataFieldLabel(key: string): string {
+  const raw = key.replace(/^metadata\./, "");
+  return raw
+    .split(".")
+    .map((part) => part.replace(/_/g, " "))
+    .join(" / ");
+}
+
+function formatMetadataValue(value: string | number | Array<string | number>): string {
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "—" : value.map((item) => formatMetadataValue(item)).join(", ");
+  }
+  if (typeof value === "number" && Number.isInteger(value)) {
+    return String(value);
+  }
+  if (value === "true") {
+    return "Yes";
+  }
+  if (value === "false") {
+    return "No";
+  }
+  return String(value);
 }
 
 function BoxLayer({

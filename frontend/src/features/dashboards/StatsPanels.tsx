@@ -316,7 +316,7 @@ export function StatsPanels({
         return `${count} boxes<br/>${x0}–${x1}% across · ${y0}–${y1}% down`;
       }
     },
-    grid: { left: 64, right: 78, top: 8, bottom: 32 },
+    grid: { left: 64, right: 96, top: 8, bottom: 32 },
     xAxis: {
       type: "category",
       data: Array.from({ length: heatColumns }, (_, index) => String(index)),
@@ -372,7 +372,7 @@ export function StatsPanels({
       max: Math.max(heatMax, 1),
       calculable: false,
       orient: "vertical",
-      right: 0,
+      right: 16,
       top: "middle",
       itemHeight: 120,
       text: ["More", "Fewer"],

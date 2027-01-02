@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DataLens — COCO_VAL Feature Gallery</title>
+  <style>
+    :root {
+      --bg: #020617;
+      --panel: #0b1220;
+      --line: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #67e8f9;
+      --emerald: #6ee7b7;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+    body { min-height: 100vh; }
+    header {
+      position: sticky; top: 0; z-index: 5;
+      display: flex; justify-content: space-between; align-items: end; gap: 24px;
+      padding: 28px 40px 20px;
+      background: rgba(2, 6, 23, 0.92);
+      border-bottom: 1px solid #083344;
+      backdrop-filter: blur(12px);
+    }
+    h1 { margin: 0; font-size: 32px; letter-spacing: -0.03em; }
+    h1 span { color: var(--cyan); }
+    .lede { margin: 8px 0 0; color: var(--muted); max-width: 62ch; line-height: 1.5; }
+    .meta { color: var(--emerald); font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
+    main { padding: 28px 40px 64px; }
+    .hero, .shot {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      overflow: hidden;
+    }
+    .hero { margin-bottom: 28px; }
+    .hero img, .shot img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+    .caption { padding: 18px 22px 22px; }
+    .kicker { color: var(--cyan); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; margin: 0 0 6px; }
+    h2 { margin: 0 0 8px; font-size: 22px; }
+    .caption p { margin: 0; color: var(--muted); line-height: 1.55; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .shot.wide { grid-column: 1 / -1; }
+    dialog {
+      border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh;
+    }
+    dialog::backdrop { background: rgba(2, 6, 23, 0.86); }
+    dialog img { max-width: 96vw; max-height: 92vh; border-radius: 12px; }
+    @media (max-width: 980px) {
+      header, main { padding-left: 18px; padding-right: 18px; }
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Data<span>Lens</span></h1>
+      <p class="lede">A visual tour of dataset exploration, curation, prediction review, and embedding search on <strong>osint_val</strong>. The gallery, filters, inspection, and prediction shots use the <strong>COCO_VAL</strong> metadata view. Similarity search uses the open CLIP embedding.</p>
+    </div>
+    <div class="meta">COCO_VAL · 4,705 images · 33,717 boxes</div>
+  </header>
+  <main>
+    <article class="hero">
+      <img src="03-image-gallery.png" alt="DataLens image gallery of COCO_VAL photos with labeled bounding boxes" />
+      <div class="caption">
+        <p class="kicker">Gallery</p>
+        <h2>Browse thousands of labeled images at a glance</h2>
+        <p>The justified image field keeps aspect ratios intact, draws every ground-truth box, and stays scoped to the current view. Here the metadata filter <em>source: COCO_VAL</em> isolates 4,705 validation images from a 303,740-image corpus.</p>
+      </div>
+    </article>
+
+    <section class="grid">
+      <article class="shot">
+        <img src="02-metadata-coco-val.png" alt="Metadata panel with source COCO_VAL selected" />
+        <div class="caption">
+          <p class="kicker">Metadata</p>
+          <h2>Slice a huge corpus by source, camera, and scene flags</h2>
+          <p>Search 136 source values, keep COCO_VAL, and the charts, counts, and gallery update together. Flag fields, ranges, and camera IDs live in the same panel.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="01-stats-overview.png" alt="Class distribution, size buckets, objects per image, and box-center heatmap" />
+        <div class="caption">
+          <p class="kicker">Statistics</p>
+          <h2>See class balance, object size, and spatial bias immediately</h2>
+          <p>Class histograms, small/medium/large buckets, objects-per-image density, and a box-center heatmap describe the current view before you open a single image.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="06-view-panel.png" alt="View panel showing 4705 images and export actions" />
+        <div class="caption">
+          <p class="kicker">Views</p>
+          <h2>Save, reload, and export the exact slice you curated</h2>
+          <p>The view panel reports image and annotation counts, average size, and one-click COCO export of the filtered set.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="05-image-inspection.png" alt="Image inspection dialog with boxes, metadata, and annotation details" />
+        <div class="caption">
+          <p class="kicker">Inspection</p>
+          <h2>Open any image, inspect boxes, tags, and metadata</h2>
+          <p>Zoom, step through neighbors, read COCO_VAL metadata, and expand each class to the exact bounding-box coordinates.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="04-dense-grid.png" alt="Dense grid of COCO_VAL images with detection boxes" />
+        <div class="caption">
+          <p class="kicker">Density</p>
+          <h2>Switch to a dense grid when you need more images on screen</h2>
+          <p>Large Viewer favors inspection; Dense Grid packs more of the current view into the same workspace without dropping labels.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="07-class-filter-stats.png" alt="Class filter applied to aircraft_plane with updated charts" />
+        <div class="caption">
+          <p class="kicker">Filters</p>
+          <h2>Click a class and the whole workspace follows</h2>
+          <p>Filtering to aircraft_plane leaves 97 COCO_VAL images and 143 planes. Charts, heatmaps, and counts recompute for that slice.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="08-class-filter-gallery.png" alt="Gallery showing only aircraft_plane boxes" />
+        <div class="caption">
+          <p class="kicker">Class gallery</p>
+          <h2>Keep only the boxes that match the class filter</h2>
+          <p>The gallery hides unrelated labels so you can review one category without visual noise from the rest of the scene.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="09-object-gallery.png" alt="Object-level gallery of cropped aircraft_plane instances" />
+        <div class="caption">
+          <p class="kicker">Objects</p>
+          <h2>Flip from images to object crops</h2>
+          <p>Object view turns every matching box into its own tile, which is the fastest way to audit a class, find odd crops, or compare instances.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="10-prediction-metrics.png" alt="Prediction metrics table for detections on COCO_VAL" />
+        <div class="caption">
+          <p class="kicker">Evaluation</p>
+          <h2>Score a detector on the current view</h2>
+          <p>Load a prediction run and read precision, recall, F1, AP50, and per-class error counts without leaving the gallery.</p>
+        </div>
+      </article>
+      <article class="shot">
+        <img src="11-prediction-curves.png" alt="Precision-recall curve, calibration chart, recall by size, and confusion chips" />
+        <div class="caption">
+          <p class="kicker">Curves</p>
+          <h2>Move the operating point from the charts themselves</h2>
+          <p>Precision-recall, calibration, recall by object size, and confusion pairs are clickable filters into the images behind the numbers.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="12-prediction-overlay-gallery.png" alt="Gallery overlaying ground truth and scored predictions" />
+        <div class="caption">
+          <p class="kicker">Overlays</p>
+          <h2>Compare ground truth and predictions on every thumbnail</h2>
+          <p>Cyan boxes are labels, amber boxes are detections with scores. Thresholds, IoU, and class slices update the overlay live.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="13-prediction-error-colors.png" alt="Gallery with boxes colored by true positive, false positive, and false negative" />
+        <div class="caption">
+          <p class="kicker">Errors</p>
+          <h2>Color every box by match outcome</h2>
+          <p>True positives, false positives, and misses become obvious in the gallery, so failure hunting starts from the pictures rather than a spreadsheet.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="14-embedding-map.png" alt="PCA embedding map of 303740 images clustered into eight groups" />
+        <div class="caption">
+          <p class="kicker">Embeddings</p>
+          <h2>Map 303,740 CLIP embeddings and lasso a visual neighborhood</h2>
+          <p>Open a saved embedding, switch PCA or UMAP, and drag a region to keep only those images. Clusters make duplicates, domains, and outliers visible.</p>
+        </div>
+      </article>
+      <article class="shot wide">
+        <img src="15-similar-images.png" alt="Fifty nearest images to a night highway scene ranked by embedding similarity" />
+        <div class="caption">
+          <p class="kicker">Similarity</p>
+          <h2>Find the 50 nearest images to any example</h2>
+          <p>From an open embedding, one click replaces the gallery with ranked neighbors. Use it to grow a class, hunt duplicates, or check whether a scene is unique.</p>
+        </div>
+      </article>
+    </section>
+  </main>
+  <dialog id="lightbox"><img alt="" /></dialog>
+  <script>
+    const dialog = document.getElementById("lightbox");
+    const preview = dialog.querySelector("img");
+    document.querySelectorAll("article img").forEach((img) => {
+      img.addEventListener("click", () => {
+        preview.src = img.src;
+        preview.alt = img.alt;
+        dialog.showModal();
+      });
+    });
+    dialog.addEventListener("click", () => dialog.close());
+  </script>
+</body>
+</html>
